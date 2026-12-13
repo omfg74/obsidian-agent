@@ -37,6 +37,11 @@ var EXT = {
   "image/webp": "webp"
 };
 var HEIC_BRAND = /* @__PURE__ */ new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "heif", "mif1", "msf1"]);
+function pickFiles(fileInput) {
+  const files = fileInput.files ? Array.from(fileInput.files) : [];
+  fileInput.value = "";
+  return files;
+}
 function assertAttachRoom(have, adding) {
   if (have + adding > ATTACH_LIMIT) throw new Error("\u0431\u043E\u043B\u044C\u0448\u0435 \u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u043A\u0430\u0440\u0442\u0438\u043D\u043E\u043A");
 }
@@ -2396,10 +2401,9 @@ var AgentView = class extends import_obsidian.ItemView {
     (0, import_obsidian.setTooltip)(fileHit, "\u0432\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0443");
     const fileInput = fileHit.createEl("input", { attr: { type: "file", accept: "image/*", multiple: "multiple", "aria-label": "\u0432\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0443" } });
     fileInput.addEventListener("change", () => {
-      const files = fileInput.files;
-      fileInput.value = "";
-      if (!files || files.length === 0) return;
-      void this.attachFiles(Array.from(files)).catch(noticeError);
+      const files = pickFiles(fileInput);
+      if (files.length === 0) return;
+      void this.attachFiles(files).catch(noticeError);
     });
     iconButton(context, "clipboard", "\u0438\u0437 \u0431\u0443\u0444\u0435\u0440\u0430").addEventListener("click", () => {
       void this.attachClipboard();

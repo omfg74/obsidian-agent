@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertAttachRoom, messageContent, prepareImage, userLine, type Attachment } from "./attach.ts";
+import { assertAttachRoom, messageContent, pickFiles, prepareImage, userLine, type Attachment } from "./attach.ts";
 import { stripImages } from "./chats.ts";
 import type { ChatMessage } from "./agent.ts";
 
@@ -17,6 +17,25 @@ function ftyp(major: string, compatible = ""): Uint8Array {
   bytes.set(Array.from(major).map((char) => char.charCodeAt(0)), 8);
   if (compatible) bytes.set(Array.from(compatible).map((char) => char.charCodeAt(0)), 16);
   return bytes;
+}
+
+// Фейк file input: .files отдаёт один и тот же список, сброс value очищает его на месте.
+function filePicker(initial: File[]) {
+  let list: File[] = initial.slice();
+  const writes: string[] = [];
+  return {
+    writes,
+    get files(): FileList | null {
+      return list as unknown as FileList;
+    },
+    set value(next: string) {
+      writes.push(next);
+      if (next === "") list.length = 0;
+    },
+    select(files: File[]) {
+      list = files.slice();
+    },
+  };
 }
 
 test("png становится вложением, heic-декодер не вызывается", async () => {
@@ -94,4 +113,27 @@ test("строка чата показывает задание и имена ф
   assert.equal(userLine("что здесь", []), "что здесь");
   assert.equal(userLine("", ["кадр.png"]), "кадр.png");
   assert.equal(userLine("что здесь", ["кадр.png", "ещё.jpg"]), "что здесь\nкадр.png, ещё.jpg");
+});
+
+test("pickFiles снимает снапшот файлов до сброса value", () => {
+  const input = filePicker([new File(["а"], "первый.png"), new File(["б"], "второй.png")]);
+  const picked = pickFiles(input);
+  assert.deepEqual(picked.map((file) => file.name), ["первый.png", "второй.png"]);
+  assert.equal(input.files?.length, 0);
+  assert.deepEqual(input.writes, [""]);
+});
+
+test("пустой выбор не даёт файлов, но сбрасывает поле", () => {
+  const input = filePicker([]);
+  assert.deepEqual(pickFiles(input), []);
+  assert.deepEqual(input.writes, [""]);
+});
+
+test("повторный выбор того же файла снова возвращает его", () => {
+  const file = new File(["данные"], "кадр.png");
+  const input = filePicker([file]);
+  assert.deepEqual(pickFiles(input).map((picked) => picked.name), ["кадр.png"]);
+  input.select([file]);
+  assert.deepEqual(pickFiles(input).map((picked) => picked.name), ["кадр.png"]);
+  assert.deepEqual(input.writes, ["", ""]);
 });

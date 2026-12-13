@@ -1,5 +1,5 @@
 import { Component, FuzzySuggestModal, ItemView, MarkdownRenderer, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, WorkspaceLeaf, requestUrl, setIcon, setTooltip, type App, type DropdownComponent } from "obsidian";
-import { assertAttachRoom, messageContent, prepareImage, userLine, type Attachment } from "./attach.ts";
+import { assertAttachRoom, messageContent, pickFiles, prepareImage, userLine, type Attachment } from "./attach.ts";
 import { assertModeTool, readTurnText, runAgent, systemPrompt, visibleTools, type ChatMessage } from "./agent.ts";
 import { contextLabel, newSession, nextContextUsed, sessionTitle, sessionsFromSaved, stripImages, type ChatLine, type Session } from "./chats.ts";
 import { listedModels, modelMenuLabel, modelNotes, type ListedModel } from "./models.ts";
@@ -647,10 +647,9 @@ class AgentView extends ItemView {
     setTooltip(fileHit, "выбрать картинку");
     const fileInput = fileHit.createEl("input", { attr: { type: "file", accept: "image/*", multiple: "multiple", "aria-label": "выбрать картинку" } });
     fileInput.addEventListener("change", () => {
-      const files = fileInput.files;
-      fileInput.value = "";
-      if (!files || files.length === 0) return;
-      void this.attachFiles(Array.from(files)).catch(noticeError);
+      const files = pickFiles(fileInput);
+      if (files.length === 0) return;
+      void this.attachFiles(files).catch(noticeError);
     });
     iconButton(context, "clipboard", "из буфера").addEventListener("click", () => {
       void this.attachClipboard();

@@ -18,6 +18,13 @@ const EXT: Record<ImageMime, string> = {
 
 const HEIC_BRAND = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "heif", "mif1", "msf1"]);
 
+/** FileList живой: сброс value опустошает ту же коллекцию, поэтому снапшот снимаем до сброса. */
+export function pickFiles(fileInput: { files: FileList | null; value: string }): File[] {
+  const files = fileInput.files ? Array.from(fileInput.files) : [];
+  fileInput.value = "";
+  return files;
+}
+
 export function assertAttachRoom(have: number, adding: number): void {
   if (have + adding > ATTACH_LIMIT) throw new Error("больше четырёх картинок");
 }
