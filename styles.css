@@ -166,18 +166,12 @@
   min-width: 0;
 }
 
-.agent-picker select {
-  width: 100%;
+.agent-picker-label {
   min-width: 0;
-  min-height: 32px;
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 0.9em;
-  padding: 4px 22px 4px 2px;
 }
 
 .agent-picker-mark {
@@ -321,15 +315,7 @@
   cursor: pointer;
 }
 
-.agent-model-current {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.9em;
-}
-
-.agent-model-menu {
+.agent-menu {
   position: absolute;
   z-index: 20;
   left: 0;
@@ -343,7 +329,7 @@
   box-shadow: var(--shadow-s);
 }
 
-.agent-model-row {
+.agent-menu-row {
   display: flex;
   gap: 8px;
   align-items: center;
@@ -351,12 +337,12 @@
   cursor: pointer;
 }
 
-.agent-model-row.is-active,
-.agent-model-row:hover {
+.agent-menu-row.is-active,
+.agent-menu-row:hover {
   background: var(--background-modifier-hover);
 }
 
-.agent-model-id {
+.agent-menu-id {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -364,7 +350,7 @@
   white-space: nowrap;
 }
 
-.agent-model-note {
+.agent-menu-note {
   flex: none;
   color: var(--text-muted);
   font-size: 0.8em;
@@ -469,7 +455,7 @@
 .workspace-leaf-content[data-type="obsidian-agent"] .view-header,
 .workspace-leaf-content[data-type="obsidian-agent"] .view-content,
 .workspace-leaf-content[data-type="obsidian-agent"] .agent-composer,
-.workspace-leaf-content[data-type="obsidian-agent"] .agent-model-menu,
+.workspace-leaf-content[data-type="obsidian-agent"] .agent-menu,
 .workspace-leaf-content[data-type="obsidian-agent"] textarea,
 .workspace-leaf-content[data-type="obsidian-agent"] select {
   border-radius: 0;
@@ -488,6 +474,10 @@
 .agent-composer-bar > .agent-picker {
   flex: 0 1 auto;
   max-width: 42%;
+  min-height: 32px;
+  padding: 4px 22px 4px 2px;
+  box-sizing: border-box;
+  cursor: pointer;
 }
 
 .agent-composer-bar > .agent-mode {

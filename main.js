@@ -2226,17 +2226,87 @@ var MODE_HINT = {
 function isAgentMode(value) {
   return value !== void 0 && AGENT_MODES.includes(value);
 }
-function modelKey(model) {
-  var _a;
-  const images = model.images === null ? "" : model.images ? "1" : "0";
-  return model.id + "\0" + ((_a = model.pay) != null ? _a : "") + "\0" + images;
-}
-function picker(parent) {
-  const wrap = parent.createDiv({ cls: "agent-picker" });
-  const select = wrap.createEl("select");
-  wrap.createDiv({ cls: "agent-picker-mark", attr: { "aria-hidden": "true" } });
-  return select;
-}
+var PickerMenu = class {
+  constructor(options) {
+    this.open = false;
+    this.signature = "";
+    this.label = "";
+    this.caption = "";
+    this.onPick = options.onPick;
+    this.el = options.parent.createDiv({
+      cls: options.cls ? "agent-picker " + options.cls : "agent-picker",
+      attr: { role: "button", tabindex: "0", "aria-label": options.ariaLabel }
+    });
+    this.labelEl = this.el.createSpan({ cls: "agent-picker-label" });
+    this.el.createDiv({ cls: "agent-picker-mark", attr: { "aria-hidden": "true" } });
+    this.menu = options.menuParent.createDiv({ cls: "agent-menu", attr: { role: "listbox" } });
+    this.menu.hidden = true;
+    this.el.addEventListener("click", () => this.toggle());
+    this.el.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      this.toggle();
+    });
+  }
+  get isOpen() {
+    return this.open;
+  }
+  toggle() {
+    this.open = !this.open;
+    this.sync();
+  }
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.sync();
+  }
+  setVisible(visible) {
+    this.el.hidden = !visible;
+    if (!visible) this.close();
+  }
+  update(options) {
+    var _a, _b;
+    const signature = [
+      options.label,
+      options.currentId,
+      (_a = options.placeholder) != null ? _a : "",
+      ...options.rows.map((row) => {
+        var _a2;
+        return row.id + "\0" + row.text + "\0" + ((_a2 = row.note) != null ? _a2 : "");
+      })
+    ].join("\n");
+    if (signature !== this.signature) {
+      this.signature = signature;
+      this.menu.empty();
+      if (options.rows.length === 0 && options.placeholder) this.menu.createDiv({ cls: "agent-menu-row", text: options.placeholder });
+      for (const row of options.rows) {
+        const rowEl = this.menu.createDiv({ cls: "agent-menu-row", attr: { role: "option" } });
+        if (row.id === options.currentId) rowEl.addClass("is-active");
+        rowEl.createSpan({ cls: "agent-menu-id", text: row.text });
+        if (row.note) rowEl.createSpan({ cls: "agent-menu-note", text: row.note });
+        rowEl.addEventListener("click", () => {
+          this.close();
+          this.onPick(row.id);
+        });
+      }
+    }
+    if (options.label !== this.label) {
+      this.label = options.label;
+      this.labelEl.setText(options.label);
+    }
+    const caption = (_b = options.caption) != null ? _b : options.label;
+    if (caption !== this.caption) {
+      this.caption = caption;
+      this.el.ariaLabel = caption;
+      (0, import_obsidian.setTooltip)(this.el, caption);
+    }
+    this.sync();
+  }
+  sync() {
+    this.menu.hidden = !this.open;
+    this.el.ariaExpanded = this.open ? "true" : "false";
+  }
+};
 async function copyLine(text) {
   var _a;
   const write = (_a = navigator.clipboard) == null ? void 0 : _a.writeText;
@@ -2262,13 +2332,6 @@ var AgentView = class extends import_obsidian.ItemView {
     this.pending = [];
     this.pendingSession = "";
     this.sendEl = null;
-    this.providerEl = null;
-    this.providerSignature = "";
-    this.modelTrigger = null;
-    this.modelLabel = null;
-    this.modelMenu = null;
-    this.modelOpen = false;
-    this.modelSignature = "";
     this.chipEl = null;
     this.chipLabel = null;
     this.meterEl = null;
@@ -2280,18 +2343,17 @@ var AgentView = class extends import_obsidian.ItemView {
     this.modelLoading = "";
     this.chatEl = null;
     this.chatSignature = "";
-    this.modeEl = null;
     this.noteEl = null;
     this.logRender = null;
     this.logPaint = 0;
-    this.closeModelMenu = (event) => {
-      var _a, _b;
-      if (!this.modelOpen) return;
+    this.closeMenus = (event) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
-      if (((_a = this.modelMenu) == null ? void 0 : _a.contains(target)) || ((_b = this.modelTrigger) == null ? void 0 : _b.contains(target))) return;
-      this.modelOpen = false;
-      this.syncModelSelect();
+      for (const picker of [this.modePicker, this.modelPicker, this.providerPicker]) {
+        if (!picker.isOpen) continue;
+        if (picker.el.contains(target) || picker.menu.contains(target)) continue;
+        picker.close();
+      }
     };
     this.plugin = plugin;
   }
@@ -2305,7 +2367,6 @@ var AgentView = class extends import_obsidian.ItemView {
     return "bot";
   }
   async onOpen() {
-    var _a;
     this.plugin.view = this;
     const root = this.contentEl;
     root.empty();
@@ -2318,8 +2379,8 @@ var AgentView = class extends import_obsidian.ItemView {
     chatPicker.createDiv({ cls: "agent-picker-mark", attr: { "aria-hidden": "true" } });
     this.chatEl = chatPicker.createEl("select", { cls: "agent-chat-select", attr: { "aria-label": "\u0447\u0430\u0442" } });
     this.chatEl.addEventListener("change", () => {
-      var _a2, _b;
-      const value = (_b = (_a2 = this.chatEl) == null ? void 0 : _a2.value) != null ? _b : "";
+      var _a, _b;
+      const value = (_b = (_a = this.chatEl) == null ? void 0 : _a.value) != null ? _b : "";
       if (!value) return;
       void this.plugin.openSession(value);
     });
@@ -2378,57 +2439,50 @@ var AgentView = class extends import_obsidian.ItemView {
       composer.removeClass("is-drop");
     });
     composer.addEventListener("drop", (event) => {
-      var _a2;
+      var _a;
       composer.removeClass("is-drop");
       if (!dragHasFiles(event)) return;
-      const files = (_a2 = event.dataTransfer) == null ? void 0 : _a2.files;
+      const files = (_a = event.dataTransfer) == null ? void 0 : _a.files;
       if (!files || files.length === 0) return;
       event.preventDefault();
       event.stopPropagation();
       void this.attachFiles(Array.from(files)).catch(noticeError);
     });
     const bar = composer.createDiv({ cls: "agent-composer-bar" });
-    const modeEl = picker(bar);
-    this.modeEl = modeEl;
-    (_a = modeEl.parentElement) == null ? void 0 : _a.classList.add("agent-mode");
-    modeEl.ariaLabel = "\u0440\u0435\u0436\u0438\u043C";
-    for (const mode of AGENT_MODES) {
-      modeEl.createEl("option", { value: mode, text: mode });
-    }
-    modeEl.addEventListener("change", () => {
-      const value = modeEl.value;
-      if (!isAgentMode(value)) return;
-      this.plugin.settings.mode = value;
-      void this.plugin.saveSettings();
-      this.syncMode();
+    this.modePicker = new PickerMenu({
+      parent: bar,
+      menuParent: composer,
+      cls: "agent-mode",
+      ariaLabel: "\u0440\u0435\u0436\u0438\u043C",
+      onPick: (mode) => {
+        if (!isAgentMode(mode)) return;
+        this.plugin.settings.mode = mode;
+        void this.plugin.saveSettings();
+        this.syncMode();
+      }
     });
     const modelWrap = bar.createDiv({ cls: "agent-model" });
-    this.modelTrigger = modelWrap.createDiv({ cls: "agent-picker agent-model-trigger", attr: { role: "button", tabindex: "0" } });
-    this.modelLabel = this.modelTrigger.createSpan({ cls: "agent-model-current" });
-    this.modelTrigger.createDiv({ cls: "agent-picker-mark", attr: { "aria-hidden": "true" } });
-    this.modelTrigger.addEventListener("click", () => {
-      this.modelOpen = !this.modelOpen;
-      this.syncModelSelect();
+    this.modelPicker = new PickerMenu({
+      parent: modelWrap,
+      menuParent: composer,
+      cls: "agent-model-trigger",
+      ariaLabel: "\u043C\u043E\u0434\u0435\u043B\u044C",
+      onPick: (id) => this.chooseModel(id)
     });
-    this.modelTrigger.addEventListener("keydown", (event) => {
-      var _a2;
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      (_a2 = this.modelTrigger) == null ? void 0 : _a2.click();
+    this.providerPicker = new PickerMenu({
+      parent: bar,
+      menuParent: composer,
+      ariaLabel: "\u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440",
+      onPick: (id) => {
+        this.plugin.settings.activeId = id;
+        this.modelState = null;
+        this.modelPicker.close();
+        void this.plugin.saveSettings();
+        this.syncModelSelect();
+        void this.loadChatModels();
+      }
     });
-    this.modelMenu = composer.createDiv({ cls: "agent-model-menu", attr: { role: "listbox" } });
-    this.modelMenu.hidden = true;
-    document.addEventListener("pointerdown", this.closeModelMenu);
-    this.providerEl = picker(bar);
-    this.providerEl.addEventListener("change", () => {
-      if (!this.providerEl) return;
-      this.plugin.settings.activeId = this.providerEl.value;
-      this.modelState = null;
-      this.modelOpen = false;
-      void this.plugin.saveSettings();
-      this.syncModelSelect();
-      void this.loadChatModels();
-    });
+    document.addEventListener("pointerdown", this.closeMenus);
     this.sendEl = iconButton(root, "arrow-up", "\u043E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C");
     this.sendEl.classList.add("agent-send");
     this.sendEl.addEventListener("click", () => this.onSend());
@@ -2437,7 +2491,7 @@ var AgentView = class extends import_obsidian.ItemView {
   async onClose() {
     this.clearLogRender();
     this.pending = [];
-    document.removeEventListener("pointerdown", this.closeModelMenu);
+    document.removeEventListener("pointerdown", this.closeMenus);
     if (this.plugin.view === this) this.plugin.view = null;
   }
   paint() {
@@ -2607,32 +2661,26 @@ var AgentView = class extends import_obsidian.ItemView {
     return state.models.find((item) => item.id === id);
   }
   syncMode() {
-    const select = this.modeEl;
-    if (!select) return;
     const mode = this.plugin.settings.mode;
-    if (select.value !== mode) select.value = mode;
-    const hint = MODE_HINT[mode];
-    select.ariaLabel = "\u0440\u0435\u0436\u0438\u043C " + mode + ", " + hint;
-    if (select.parentElement) (0, import_obsidian.setTooltip)(select.parentElement, hint);
+    this.modePicker.update({
+      label: mode,
+      caption: "\u0440\u0435\u0436\u0438\u043C " + mode + ", " + MODE_HINT[mode],
+      currentId: mode,
+      rows: AGENT_MODES.map((item) => ({ id: item, text: item, note: MODE_HINT[item] }))
+    });
     if (this.inputEl) this.inputEl.placeholder = mode === "chat" ? "\u0412\u043E\u043F\u0440\u043E\u0441" : "\u0417\u0430\u0434\u0430\u043D\u0438\u0435 \u0434\u043B\u044F \u0437\u0430\u043C\u0435\u0442\u043A\u0438 \u0432 \u0444\u043E\u043A\u0443\u0441\u0435";
   }
   syncProviderSelect() {
-    const select = this.providerEl;
-    if (!select) return;
     const providers = this.plugin.settings.providers;
-    const signature = providers.map((item) => item.id + "\0" + item.name + "\0" + item.base).join("\n");
-    if (this.providerSignature !== signature) {
-      while (select.options.length > 0) select.remove(0);
-      const known = providers.some((item) => item.id === this.plugin.settings.activeId);
-      if (!known) select.add(new Option(providers.length === 0 ? "\u043D\u0435\u0442 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430" : "\u0432\u044B\u0431\u0435\u0440\u0438 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430", ""));
-      for (const item of providers) select.add(new Option(providerLabel(item), item.id));
-      this.providerSignature = signature;
-    }
-    const hideProvider = providers.length < 2;
-    select.hidden = hideProvider;
-    if (select.parentElement) select.parentElement.hidden = hideProvider;
-    const wanted = providers.some((item) => item.id === this.plugin.settings.activeId) ? this.plugin.settings.activeId : "";
-    if (select.value !== wanted) select.value = wanted;
+    this.providerPicker.setVisible(providers.length >= 2);
+    const active = providers.find((item) => item.id === this.plugin.settings.activeId);
+    const placeholder = active ? "" : providers.length === 0 ? "\u043D\u0435\u0442 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430" : "\u0432\u044B\u0431\u0435\u0440\u0438 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430";
+    this.providerPicker.update({
+      label: active ? providerLabel(active) : placeholder,
+      currentId: active ? active.id : "",
+      rows: providers.map((item) => ({ id: item.id, text: providerLabel(item) })),
+      placeholder: placeholder || void 0
+    });
   }
   syncChip() {
     if (!this.chipEl || !this.chipLabel) return;
@@ -2706,43 +2754,21 @@ var AgentView = class extends import_obsidian.ItemView {
     const provider = this.plugin.activeProvider();
     if (!provider || !id) return;
     provider.model = id;
-    this.modelOpen = false;
     void this.plugin.saveSettings();
     this.syncModelSelect();
   }
   syncModelSelect() {
-    var _a, _b, _c;
-    const menu = this.modelMenu;
-    const label = this.modelLabel;
-    if (!menu || !label || !this.modelTrigger) return;
+    var _a, _b;
     const provider = this.plugin.activeProvider();
     const models = provider && ((_a = this.modelState) == null ? void 0 : _a.providerId) === provider.id && "models" in this.modelState ? this.modelState.models : [];
     const current = (_b = provider == null ? void 0 : provider.model.trim()) != null ? _b : "";
     const placeholder = !provider ? "\u043D\u0435\u0442 \u043C\u043E\u0434\u0435\u043B\u0438" : !current && models.length === 0 ? "\u043D\u0435\u0442 \u0441\u043F\u0438\u0441\u043A\u0430 \u043C\u043E\u0434\u0435\u043B\u0435\u0439" : !current ? "\u043C\u043E\u0434\u0435\u043B\u044C" : "";
-    const signature = ((_c = provider == null ? void 0 : provider.id) != null ? _c : "") + "\0" + placeholder + "\0" + current + "\0" + models.map(modelKey).join("\n");
     const shown = current || placeholder;
     const selected = models.find((model) => model.id === current);
     const notes = selected ? modelNotes(selected) : "";
-    label.setText(shown);
     const caption = notes ? shown + ", " + notes.split(" \xB7 ").join(", ") : shown;
-    this.modelTrigger.ariaLabel = caption;
-    (0, import_obsidian.setTooltip)(this.modelTrigger, caption);
-    if (this.modelSignature !== signature) {
-      menu.empty();
-      const rows = current && !models.some((model) => model.id === current) ? [{ id: current, pay: null, images: null, context: null }, ...models] : models;
-      if (rows.length === 0 && placeholder) menu.createDiv({ cls: "agent-model-row", text: placeholder });
-      for (const model of rows) {
-        const row = menu.createDiv({ cls: "agent-model-row", attr: { role: "option" } });
-        if (model.id === current) row.addClass("is-active");
-        row.createSpan({ cls: "agent-model-id", text: model.id });
-        const mark = modelNotes(model);
-        if (mark) row.createSpan({ cls: "agent-model-note", text: mark });
-        row.addEventListener("click", () => this.chooseModel(model.id));
-      }
-      this.modelSignature = signature;
-    }
-    menu.hidden = !this.modelOpen;
-    this.modelTrigger.ariaExpanded = this.modelOpen ? "true" : "false";
+    const rows = current && !models.some((model) => model.id === current) ? [{ id: current, text: current }, ...models.map((model) => ({ id: model.id, text: model.id, note: modelNotes(model) }))] : models.map((model) => ({ id: model.id, text: model.id, note: modelNotes(model) }));
+    this.modelPicker.update({ label: shown, caption, currentId: current, rows, placeholder: placeholder || void 0 });
   }
   async loadChatModels() {
     const provider = this.plugin.activeProvider();

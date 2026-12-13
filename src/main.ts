@@ -468,16 +468,95 @@ function isAgentMode(value: string | undefined): value is AgentMode {
   return value !== undefined && (AGENT_MODES as readonly string[]).includes(value);
 }
 
-function modelKey(model: ListedModel): string {
-  const images = model.images === null ? "" : model.images ? "1" : "0";
-  return model.id + "\0" + (model.pay ?? "") + "\0" + images;
-}
+type PickerRow = { id: string; text: string; note?: string };
 
-function picker(parent: HTMLElement): HTMLSelectElement {
-  const wrap = parent.createDiv({ cls: "agent-picker" });
-  const select = wrap.createEl("select");
-  wrap.createDiv({ cls: "agent-picker-mark", attr: { "aria-hidden": "true" } });
-  return select;
+class PickerMenu {
+  readonly el: HTMLElement;
+  readonly menu: HTMLElement;
+  private readonly labelEl: HTMLElement;
+  private readonly onPick: (id: string) => void;
+  private open = false;
+  private signature = "";
+  private label = "";
+  private caption = "";
+
+  constructor(options: { parent: HTMLElement; menuParent: HTMLElement; cls?: string; ariaLabel: string; onPick: (id: string) => void }) {
+    this.onPick = options.onPick;
+    this.el = options.parent.createDiv({
+      cls: options.cls ? "agent-picker " + options.cls : "agent-picker",
+      attr: { role: "button", tabindex: "0", "aria-label": options.ariaLabel },
+    });
+    this.labelEl = this.el.createSpan({ cls: "agent-picker-label" });
+    this.el.createDiv({ cls: "agent-picker-mark", attr: { "aria-hidden": "true" } });
+    this.menu = options.menuParent.createDiv({ cls: "agent-menu", attr: { role: "listbox" } });
+    this.menu.hidden = true;
+    this.el.addEventListener("click", () => this.toggle());
+    this.el.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      this.toggle();
+    });
+  }
+
+  get isOpen() {
+    return this.open;
+  }
+
+  toggle() {
+    this.open = !this.open;
+    this.sync();
+  }
+
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.sync();
+  }
+
+  setVisible(visible: boolean) {
+    this.el.hidden = !visible;
+    if (!visible) this.close();
+  }
+
+  update(options: { label: string; caption?: string; currentId: string; rows: PickerRow[]; placeholder?: string }) {
+    const signature = [
+      options.label,
+      options.currentId,
+      options.placeholder ?? "",
+      ...options.rows.map((row) => row.id + "\0" + row.text + "\0" + (row.note ?? "")),
+    ].join("\n");
+    if (signature !== this.signature) {
+      this.signature = signature;
+      this.menu.empty();
+      if (options.rows.length === 0 && options.placeholder) this.menu.createDiv({ cls: "agent-menu-row", text: options.placeholder });
+      for (const row of options.rows) {
+        const rowEl = this.menu.createDiv({ cls: "agent-menu-row", attr: { role: "option" } });
+        if (row.id === options.currentId) rowEl.addClass("is-active");
+        rowEl.createSpan({ cls: "agent-menu-id", text: row.text });
+        if (row.note) rowEl.createSpan({ cls: "agent-menu-note", text: row.note });
+        rowEl.addEventListener("click", () => {
+          this.close();
+          this.onPick(row.id);
+        });
+      }
+    }
+    if (options.label !== this.label) {
+      this.label = options.label;
+      this.labelEl.setText(options.label);
+    }
+    const caption = options.caption ?? options.label;
+    if (caption !== this.caption) {
+      this.caption = caption;
+      this.el.ariaLabel = caption;
+      setTooltip(this.el, caption);
+    }
+    this.sync();
+  }
+
+  private sync() {
+    this.menu.hidden = !this.open;
+    this.el.ariaExpanded = this.open ? "true" : "false";
+  }
 }
 
 async function copyLine(text: string) {
@@ -504,13 +583,9 @@ class AgentView extends ItemView {
   pending: Attachment[] = [];
   pendingSession = "";
   sendEl: HTMLElement | null = null;
-  providerEl: HTMLSelectElement | null = null;
-  providerSignature = "";
-  modelTrigger: HTMLElement | null = null;
-  modelLabel: HTMLElement | null = null;
-  modelMenu: HTMLElement | null = null;
-  modelOpen = false;
-  modelSignature = "";
+  modePicker!: PickerMenu;
+  modelPicker!: PickerMenu;
+  providerPicker!: PickerMenu;
   chipEl: HTMLElement | null = null;
   chipLabel: HTMLElement | null = null;
   meterEl: HTMLElement | null = null;
@@ -522,7 +597,6 @@ class AgentView extends ItemView {
   modelLoading = "";
   chatEl: HTMLSelectElement | null = null;
   chatSignature = "";
-  modeEl: HTMLSelectElement | null = null;
   noteEl: HTMLElement | null = null;
   logRender: Component | null = null;
   logPaint = 0;
@@ -625,46 +699,40 @@ class AgentView extends ItemView {
       void this.attachFiles(Array.from(files)).catch(noticeError);
     });
     const bar = composer.createDiv({ cls: "agent-composer-bar" });
-    const modeEl = picker(bar);
-    this.modeEl = modeEl;
-    modeEl.parentElement?.classList.add("agent-mode");
-    modeEl.ariaLabel = "режим";
-    for (const mode of AGENT_MODES) {
-      modeEl.createEl("option", { value: mode, text: mode });
-    }
-    modeEl.addEventListener("change", () => {
-      const value = modeEl.value;
-      if (!isAgentMode(value)) return;
-      this.plugin.settings.mode = value;
-      void this.plugin.saveSettings();
-      this.syncMode();
+    this.modePicker = new PickerMenu({
+      parent: bar,
+      menuParent: composer,
+      cls: "agent-mode",
+      ariaLabel: "режим",
+      onPick: (mode) => {
+        if (!isAgentMode(mode)) return;
+        this.plugin.settings.mode = mode;
+        void this.plugin.saveSettings();
+        this.syncMode();
+      },
     });
     const modelWrap = bar.createDiv({ cls: "agent-model" });
-    this.modelTrigger = modelWrap.createDiv({ cls: "agent-picker agent-model-trigger", attr: { role: "button", tabindex: "0" } });
-    this.modelLabel = this.modelTrigger.createSpan({ cls: "agent-model-current" });
-    this.modelTrigger.createDiv({ cls: "agent-picker-mark", attr: { "aria-hidden": "true" } });
-    this.modelTrigger.addEventListener("click", () => {
-      this.modelOpen = !this.modelOpen;
-      this.syncModelSelect();
+    this.modelPicker = new PickerMenu({
+      parent: modelWrap,
+      menuParent: composer,
+      cls: "agent-model-trigger",
+      ariaLabel: "модель",
+      onPick: (id) => this.chooseModel(id),
     });
-    this.modelTrigger.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      this.modelTrigger?.click();
+    this.providerPicker = new PickerMenu({
+      parent: bar,
+      menuParent: composer,
+      ariaLabel: "провайдер",
+      onPick: (id) => {
+        this.plugin.settings.activeId = id;
+        this.modelState = null;
+        this.modelPicker.close();
+        void this.plugin.saveSettings();
+        this.syncModelSelect();
+        void this.loadChatModels();
+      },
     });
-    this.modelMenu = composer.createDiv({ cls: "agent-model-menu", attr: { role: "listbox" } });
-    this.modelMenu.hidden = true;
-    document.addEventListener("pointerdown", this.closeModelMenu);
-    this.providerEl = picker(bar);
-    this.providerEl.addEventListener("change", () => {
-      if (!this.providerEl) return;
-      this.plugin.settings.activeId = this.providerEl.value;
-      this.modelState = null;
-      this.modelOpen = false;
-      void this.plugin.saveSettings();
-      this.syncModelSelect();
-      void this.loadChatModels();
-    });
+    document.addEventListener("pointerdown", this.closeMenus);
     this.sendEl = iconButton(root, "arrow-up", "отправить");
     this.sendEl.classList.add("agent-send");
     this.sendEl.addEventListener("click", () => this.onSend());
@@ -674,17 +742,18 @@ class AgentView extends ItemView {
   async onClose() {
     this.clearLogRender();
     this.pending = [];
-    document.removeEventListener("pointerdown", this.closeModelMenu);
+    document.removeEventListener("pointerdown", this.closeMenus);
     if (this.plugin.view === this) this.plugin.view = null;
   }
 
-  private readonly closeModelMenu = (event: PointerEvent) => {
-    if (!this.modelOpen) return;
+  private readonly closeMenus = (event: PointerEvent) => {
     const target = event.target;
     if (!(target instanceof Node)) return;
-    if (this.modelMenu?.contains(target) || this.modelTrigger?.contains(target)) return;
-    this.modelOpen = false;
-    this.syncModelSelect();
+    for (const picker of [this.modePicker, this.modelPicker, this.providerPicker]) {
+      if (!picker.isOpen) continue;
+      if (picker.el.contains(target) || picker.menu.contains(target)) continue;
+      picker.close();
+    }
   };
 
   paint() {
@@ -866,33 +935,27 @@ class AgentView extends ItemView {
   }
 
   private syncMode() {
-    const select = this.modeEl;
-    if (!select) return;
     const mode = this.plugin.settings.mode;
-    if (select.value !== mode) select.value = mode;
-    const hint = MODE_HINT[mode];
-    select.ariaLabel = "режим " + mode + ", " + hint;
-    if (select.parentElement) setTooltip(select.parentElement, hint);
+    this.modePicker.update({
+      label: mode,
+      caption: "режим " + mode + ", " + MODE_HINT[mode],
+      currentId: mode,
+      rows: AGENT_MODES.map((item) => ({ id: item, text: item, note: MODE_HINT[item] })),
+    });
     if (this.inputEl) this.inputEl.placeholder = mode === "chat" ? "Вопрос" : "Задание для заметки в фокусе";
   }
 
   private syncProviderSelect() {
-    const select = this.providerEl;
-    if (!select) return;
     const providers = this.plugin.settings.providers;
-    const signature = providers.map((item) => item.id + "\0" + item.name + "\0" + item.base).join("\n");
-    if (this.providerSignature !== signature) {
-      while (select.options.length > 0) select.remove(0);
-      const known = providers.some((item) => item.id === this.plugin.settings.activeId);
-      if (!known) select.add(new Option(providers.length === 0 ? "нет провайдера" : "выбери провайдера", ""));
-      for (const item of providers) select.add(new Option(providerLabel(item), item.id));
-      this.providerSignature = signature;
-    }
-    const hideProvider = providers.length < 2;
-    select.hidden = hideProvider;
-    if (select.parentElement) select.parentElement.hidden = hideProvider;
-    const wanted = providers.some((item) => item.id === this.plugin.settings.activeId) ? this.plugin.settings.activeId : "";
-    if (select.value !== wanted) select.value = wanted;
+    this.providerPicker.setVisible(providers.length >= 2);
+    const active = providers.find((item) => item.id === this.plugin.settings.activeId);
+    const placeholder = active ? "" : providers.length === 0 ? "нет провайдера" : "выбери провайдера";
+    this.providerPicker.update({
+      label: active ? providerLabel(active) : placeholder,
+      currentId: active ? active.id : "",
+      rows: providers.map((item) => ({ id: item.id, text: providerLabel(item) })),
+      placeholder: placeholder || undefined,
+    });
   }
 
   private syncChip() {
@@ -969,43 +1032,23 @@ class AgentView extends ItemView {
     const provider = this.plugin.activeProvider();
     if (!provider || !id) return;
     provider.model = id;
-    this.modelOpen = false;
     void this.plugin.saveSettings();
     this.syncModelSelect();
   }
 
   private syncModelSelect() {
-    const menu = this.modelMenu;
-    const label = this.modelLabel;
-    if (!menu || !label || !this.modelTrigger) return;
     const provider = this.plugin.activeProvider();
     const models = provider && this.modelState?.providerId === provider.id && "models" in this.modelState ? this.modelState.models : [];
     const current = provider?.model.trim() ?? "";
     const placeholder = !provider ? "нет модели" : !current && models.length === 0 ? "нет списка моделей" : !current ? "модель" : "";
-    const signature = (provider?.id ?? "") + "\0" + placeholder + "\0" + current + "\0" + models.map(modelKey).join("\n");
     const shown = current || placeholder;
     const selected = models.find((model) => model.id === current);
     const notes = selected ? modelNotes(selected) : "";
-    label.setText(shown);
     const caption = notes ? shown + ", " + notes.split(" · ").join(", ") : shown;
-    this.modelTrigger.ariaLabel = caption;
-    setTooltip(this.modelTrigger, caption);
-    if (this.modelSignature !== signature) {
-      menu.empty();
-      const rows = current && !models.some((model) => model.id === current) ? [{ id: current, pay: null, images: null, context: null }, ...models] : models;
-      if (rows.length === 0 && placeholder) menu.createDiv({ cls: "agent-model-row", text: placeholder });
-      for (const model of rows) {
-        const row = menu.createDiv({ cls: "agent-model-row", attr: { role: "option" } });
-        if (model.id === current) row.addClass("is-active");
-        row.createSpan({ cls: "agent-model-id", text: model.id });
-        const mark = modelNotes(model);
-        if (mark) row.createSpan({ cls: "agent-model-note", text: mark });
-        row.addEventListener("click", () => this.chooseModel(model.id));
-      }
-      this.modelSignature = signature;
-    }
-    menu.hidden = !this.modelOpen;
-    this.modelTrigger.ariaExpanded = this.modelOpen ? "true" : "false";
+    const rows = current && !models.some((model) => model.id === current)
+      ? [{ id: current, text: current }, ...models.map((model) => ({ id: model.id, text: model.id, note: modelNotes(model) }))]
+      : models.map((model) => ({ id: model.id, text: model.id, note: modelNotes(model) }));
+    this.modelPicker.update({ label: shown, caption, currentId: current, rows, placeholder: placeholder || undefined });
   }
 
   private async loadChatModels() {
