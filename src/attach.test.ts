@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertAttachRoom, messageContent, pickFiles, prepareImage, userLine, type Attachment } from "./attach.ts";
+import { assertAttachRoom, filePickerAccept, messageContent, pickFiles, prepareFile, prepareImage, userLine, type Attachment } from "./attach.ts";
 import { stripImages } from "./chats.ts";
 import type { ChatMessage } from "./agent.ts";
 
@@ -94,7 +94,7 @@ test("больше четырёх картинок не принимается",
 
 test("текст без вложений не меняется, с вложениями картинка уходит в сообщение", () => {
   assert.equal(messageContent("Задание:\nсмотри", []), "Задание:\nсмотри");
-  const item: Attachment = { name: "кадр.png", mime: "image/png", base64: "aaaa" };
+  const item: Attachment = { kind: "image", name: "кадр.png", mime: "image/png", base64: "aaaa" };
   const content = messageContent("Фокус: уг.md", [item]);
   assert.ok(Array.isArray(content));
   if (!Array.isArray(content)) return;
@@ -136,4 +136,38 @@ test("повторный выбор того же файла снова возв
   input.select([file]);
   assert.deepEqual(pickFiles(input).map((picked) => picked.name), ["кадр.png"]);
   assert.deepEqual(input.writes, ["", ""]);
+});
+
+test("prepareFile прикладывает текст как текст, а картинку как картинку", async () => {
+  const encoder = new TextEncoder();
+  const note = await prepareFile("заметки/Эптех.md", encoder.encode("# заголовок\nтекст"), failDecode);
+  assert.deepEqual(note, { kind: "text", name: "Эптех.md", text: "# заголовок\nтекст" });
+  const picture = await prepareFile("кадр.png", png, failDecode);
+  assert.equal(picture.kind, "image");
+  assert.match(filePickerAccept(), /^image\/\*,text\/\*,/);
+  assert.ok(filePickerAccept().includes(".md"));
+});
+
+test("prepareFile отвергает чужое расширение, бинарное содержимое, пустой и слишком большой файл", async () => {
+  const encoder = new TextEncoder();
+  await assert.rejects(() => prepareFile("архив.zip", encoder.encode("данные"), failDecode), /только картинки и текстовые/);
+  await assert.rejects(() => prepareFile("обманка.md", Uint8Array.from([0x89, 0x50, 0x00, 0xff, 0xfe]), failDecode), /не читается как текст/);
+  await assert.rejects(() => prepareFile("пустой.md", new Uint8Array(), failDecode), /пустой/);
+  const big = new Uint8Array(4 * 1024 * 1024 + 1).fill(0x61);
+  await assert.rejects(() => prepareFile("большой.txt", big, failDecode), /больше 4 МБ/);
+});
+
+test("текст файла уходит в сообщение текстом, картинка остаётся частью image_url", () => {
+  const note: Attachment = { kind: "text", name: "Эптех.md", text: "# заголовок" };
+  assert.equal(messageContent("читай", [note]), "читай\n\nТекстовые файлы во вложении:\n--- Эптех.md ---\n# заголовок\n--- конец Эптех.md ---");
+  const picture: Attachment = { kind: "image", name: "кадр.png", mime: "image/png", base64: "aaaa" };
+  const mixed = messageContent("", [picture, note]);
+  assert.ok(Array.isArray(mixed));
+  if (!Array.isArray(mixed)) return;
+  assert.equal(mixed.length, 2);
+  assert.equal(mixed[0].type, "text");
+  if (mixed[0].type !== "text") return;
+  assert.match(mixed[0].text, /кадр\.png/);
+  assert.match(mixed[0].text, /--- Эптех\.md ---/);
+  assert.deepEqual(mixed[1], { type: "image_url", image_url: { url: "data:image/png;base64,aaaa" } });
 });

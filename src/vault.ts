@@ -123,7 +123,8 @@ function takeAttachment(attachments: Attachment[] | undefined, name: string): Ui
   const hits = attachments.filter((item) => item.name === name);
   if (hits.length === 0) throw new Error("нет вложения " + name);
   if (hits.length > 1) throw new Error("несколько вложений " + name);
-  return base64ToBytes(hits[0].base64);
+  const hit = hits[0];
+  return hit.kind === "image" ? base64ToBytes(hit.base64) : new TextEncoder().encode(hit.text);
 }
 
 function imageMime(path: string): string {

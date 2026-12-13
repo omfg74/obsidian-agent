@@ -27,9 +27,55 @@ var import_obsidian = require("obsidian");
 
 // src/attach.ts
 var IMAGE_BYTES_LIMIT = 4 * 1024 * 1024;
+var TEXT_BYTES_LIMIT = IMAGE_BYTES_LIMIT;
 var ATTACH_LIMIT = 4;
 var IMAGE_TOO_BIG = "\u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0430 \u0431\u043E\u043B\u044C\u0448\u0435 4 \u041C\u0411";
+var TEXT_TOO_BIG = "\u0442\u0435\u043A\u0441\u0442\u043E\u0432\u044B\u0439 \u0444\u0430\u0439\u043B \u0431\u043E\u043B\u044C\u0448\u0435 4 \u041C\u0411";
 var IMAGE_TYPE = "\u043C\u043E\u0434\u0435\u043B\u044C \u043F\u0440\u0438\u043D\u0438\u043C\u0430\u0435\u0442 png, jpeg, gif \u0438 webp";
+var ATTACH_TYPE = "\u043F\u0440\u0438\u043A\u0440\u0435\u043F\u043B\u044F\u044E\u0442\u0441\u044F \u0442\u043E\u043B\u044C\u043A\u043E \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u0438 \u0442\u0435\u043A\u0441\u0442\u043E\u0432\u044B\u0435 \u0444\u0430\u0439\u043B\u044B";
+var TEXT_EXTENSIONS = /* @__PURE__ */ new Set([
+  "md",
+  "markdown",
+  "txt",
+  "text",
+  "csv",
+  "tsv",
+  "json",
+  "yaml",
+  "yml",
+  "toml",
+  "ini",
+  "log",
+  "xml",
+  "html",
+  "css",
+  "ts",
+  "tsx",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "py",
+  "sh",
+  "bash",
+  "sql",
+  "rb",
+  "go",
+  "rs",
+  "java",
+  "c",
+  "h",
+  "cpp",
+  "hpp",
+  "cs",
+  "php",
+  "lua",
+  "swift",
+  "kt"
+]);
+function filePickerAccept() {
+  return "image/*,text/*," + Array.from(TEXT_EXTENSIONS).map((ext) => "." + ext).join(",");
+}
 var EXT = {
   "image/png": "png",
   "image/jpeg": "jpg",
@@ -43,21 +89,59 @@ function pickFiles(fileInput) {
   return files;
 }
 function assertAttachRoom(have, adding) {
-  if (have + adding > ATTACH_LIMIT) throw new Error("\u0431\u043E\u043B\u044C\u0448\u0435 \u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u043A\u0430\u0440\u0442\u0438\u043D\u043E\u043A");
+  if (have + adding > ATTACH_LIMIT) throw new Error("\u0431\u043E\u043B\u044C\u0448\u0435 \u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u0432\u043B\u043E\u0436\u0435\u043D\u0438\u0439");
 }
 async function prepareImage(name, bytes, decodeHeic) {
   if (bytes.byteLength === 0) throw new Error("\u0444\u0430\u0439\u043B \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u043F\u0443\u0441\u0442\u043E\u0439");
   const kind = sniff(bytes);
+  if (kind === null) throw new Error(IMAGE_TYPE);
   if (kind === "heic") return prepareHeic(name, bytes, decodeHeic);
   if (bytes.byteLength > IMAGE_BYTES_LIMIT) throw new Error(IMAGE_TOO_BIG);
-  return { name: displayName(name, kind), mime: kind, base64: bytesToBase64(bytes) };
+  return { kind: "image", name: displayName(name, kind), mime: kind, base64: bytesToBase64(bytes) };
+}
+async function prepareFile(name, bytes, decodeHeic) {
+  if (sniff(bytes) !== null) return prepareImage(name, bytes, decodeHeic);
+  return prepareText(name, bytes);
+}
+function prepareText(name, bytes) {
+  if (bytes.byteLength === 0) throw new Error("\u0444\u0430\u0439\u043B \u043F\u0443\u0441\u0442\u043E\u0439");
+  const ext = extensionOf(name);
+  if (!TEXT_EXTENSIONS.has(ext)) throw new Error(ATTACH_TYPE);
+  if (bytes.byteLength > TEXT_BYTES_LIMIT) throw new Error(TEXT_TOO_BIG);
+  const text = decodeText(bytes);
+  if (text === null) throw new Error("\u0444\u0430\u0439\u043B \u043D\u0435 \u0447\u0438\u0442\u0430\u0435\u0442\u0441\u044F \u043A\u0430\u043A \u0442\u0435\u043A\u0441\u0442");
+  return { kind: "text", name: textName(name), text };
+}
+function extensionOf(name) {
+  const dot = name.lastIndexOf(".");
+  return dot === -1 ? "" : name.slice(dot + 1).toLowerCase();
+}
+function decodeText(bytes) {
+  if (bytes.includes(0)) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (e) {
+    return null;
+  }
 }
 function messageContent(prompt, attachments) {
   if (attachments.length === 0) return prompt;
-  const names = attachments.map((item) => item.name).join(", ");
-  const note = "\u041A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u0432\u043E \u0432\u043B\u043E\u0436\u0435\u043D\u0438\u0438: " + names + ". \u041E\u043D\u0438 \u0443\u0436\u0435 \u0432 \u044D\u0442\u043E\u043C \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0438, view_image \u0434\u043B\u044F \u043D\u0438\u0445 \u043D\u0435 \u0432\u044B\u0437\u044B\u0432\u0430\u0439.";
-  const text = prompt ? prompt + "\n\n" + note : note;
-  return [{ type: "text", text }, ...attachments.map(imagePart)];
+  const images = attachments.filter((item) => item.kind === "image");
+  const texts = attachments.filter((item) => item.kind === "text");
+  const notes = [];
+  if (images.length > 0) {
+    const names = images.map((item) => item.name).join(", ");
+    notes.push("\u041A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u0432\u043E \u0432\u043B\u043E\u0436\u0435\u043D\u0438\u0438: " + names + ". \u041E\u043D\u0438 \u0443\u0436\u0435 \u0432 \u044D\u0442\u043E\u043C \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0438, view_image \u0434\u043B\u044F \u043D\u0438\u0445 \u043D\u0435 \u0432\u044B\u0437\u044B\u0432\u0430\u0439.");
+  }
+  if (texts.length > 0) {
+    notes.push("\u0422\u0435\u043A\u0441\u0442\u043E\u0432\u044B\u0435 \u0444\u0430\u0439\u043B\u044B \u0432\u043E \u0432\u043B\u043E\u0436\u0435\u043D\u0438\u0438:\n" + texts.map(fileBlock).join("\n"));
+  }
+  const text = notes.length === 0 ? prompt : prompt ? prompt + "\n\n" + notes.join("\n\n") : notes.join("\n\n");
+  if (images.length === 0) return text;
+  return [{ type: "text", text }, ...images.map(imagePart)];
+}
+function fileBlock(item) {
+  return "--- " + item.name + " ---\n" + item.text + "\n--- \u043A\u043E\u043D\u0435\u0446 " + item.name + " ---";
 }
 function userLine(task, names) {
   if (names.length === 0) return task;
@@ -89,7 +173,7 @@ async function prepareHeic(name, bytes, decodeHeic) {
   const jpeg = await decodeHeic(bytes);
   if (!isJpeg(jpeg)) throw new Error("HEIC \u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u0435\u0440\u0435\u043A\u043E\u0434\u0438\u0440\u043E\u0432\u0430\u0442\u044C");
   if (jpeg.byteLength > IMAGE_BYTES_LIMIT) throw new Error(IMAGE_TOO_BIG);
-  return { name: jpegName(name), mime: "image/jpeg", base64: bytesToBase64(jpeg) };
+  return { kind: "image", name: jpegName(name), mime: "image/jpeg", base64: bytesToBase64(jpeg) };
 }
 function imagePart(item) {
   return { type: "image_url", image_url: { url: "data:" + item.mime + ";base64," + item.base64 } };
@@ -100,7 +184,7 @@ function sniff(bytes) {
   if (isGif(bytes)) return "image/gif";
   if (isWebp(bytes)) return "image/webp";
   if (isHeic(bytes)) return "heic";
-  throw new Error(IMAGE_TYPE);
+  return null;
 }
 function isPng(bytes) {
   return bytes.length >= 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71 && bytes[4] === 13 && bytes[5] === 10 && bytes[6] === 26 && bytes[7] === 10;
@@ -139,6 +223,10 @@ function jpegName(name) {
   const base = fileTitle(name).replace(/\.[^.]+$/, "");
   if (!base) return "\u0432\u043B\u043E\u0436\u0435\u043D\u0438\u0435.jpg";
   return base + ".jpg";
+}
+function textName(name) {
+  const base = fileTitle(name);
+  return base || "\u0432\u043B\u043E\u0436\u0435\u043D\u0438\u0435.txt";
 }
 function fileTitle(name) {
   var _a, _b;
@@ -1672,7 +1760,8 @@ function takeAttachment(attachments, name) {
   const hits = attachments.filter((item) => item.name === name);
   if (hits.length === 0) throw new Error("\u043D\u0435\u0442 \u0432\u043B\u043E\u0436\u0435\u043D\u0438\u044F " + name);
   if (hits.length > 1) throw new Error("\u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0432\u043B\u043E\u0436\u0435\u043D\u0438\u0439 " + name);
-  return base64ToBytes(hits[0].base64);
+  const hit = hits[0];
+  return hit.kind === "image" ? base64ToBytes(hit.base64) : new TextEncoder().encode(hit.text);
 }
 function imageMime(path) {
   var _a;
@@ -2398,8 +2487,8 @@ var AgentView = class extends import_obsidian.ItemView {
     const fileHit = context.createDiv({ cls: "agent-file-hit" });
     const fileMark = fileHit.createDiv({ cls: "clickable-icon agent-icon", attr: { "aria-hidden": "true" } });
     (0, import_obsidian.setIcon)(fileMark, "paperclip");
-    (0, import_obsidian.setTooltip)(fileHit, "\u0432\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0443");
-    const fileInput = fileHit.createEl("input", { attr: { type: "file", accept: "image/*", multiple: "multiple", "aria-label": "\u0432\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0443" } });
+    (0, import_obsidian.setTooltip)(fileHit, "\u0432\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0443 \u0438\u043B\u0438 \u0442\u0435\u043A\u0441\u0442");
+    const fileInput = fileHit.createEl("input", { attr: { type: "file", accept: filePickerAccept(), multiple: "multiple", "aria-label": "\u0432\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0443 \u0438\u043B\u0438 \u0442\u0435\u043A\u0441\u0442" } });
     fileInput.addEventListener("change", () => {
       const files = pickFiles(fileInput);
       if (files.length === 0) return;
@@ -2595,7 +2684,7 @@ var AgentView = class extends import_obsidian.ItemView {
     const text = (_b = (_a = this.inputEl) == null ? void 0 : _a.value.trim()) != null ? _b : "";
     const attachments = this.pending.slice();
     if (!text && attachments.length === 0) return;
-    if (attachments.length > 0) {
+    if (attachments.some((item) => item.kind === "image")) {
       const model = this.activeListedModel();
       if ((model == null ? void 0 : model.images) === false) {
         new import_obsidian.Notice("\u043C\u043E\u0434\u0435\u043B\u044C " + model.id + " \u0431\u0435\u0437 \u043A\u0430\u0440\u0442\u0438\u043D\u043E\u043A");
@@ -2624,7 +2713,7 @@ var AgentView = class extends import_obsidian.ItemView {
     const sessionId = this.plugin.sessionId;
     assertAttachRoom(this.pending.length, 1);
     const bytes = new Uint8Array(await this.app.vault.readBinary(file));
-    const attachment = await prepareImage(file.name, bytes, heicToJpeg);
+    const attachment = await prepareFile(file.name, bytes, heicToJpeg);
     if (this.plugin.sessionId !== sessionId) throw new Error("\u0447\u0430\u0442 \u0441\u043C\u0435\u043D\u0438\u043B\u0441\u044F");
     assertAttachRoom(this.pending.length, 1);
     this.pending.push(attachment);
@@ -2635,7 +2724,7 @@ var AgentView = class extends import_obsidian.ItemView {
     if (files.length === 0) return;
     assertAttachRoom(this.pending.length, files.length);
     const prepared = [];
-    for (const file of files) prepared.push(await prepareImage(file.name, new Uint8Array(await file.arrayBuffer()), heicToJpeg));
+    for (const file of files) prepared.push(await prepareFile(file.name, new Uint8Array(await file.arrayBuffer()), heicToJpeg));
     if (this.plugin.sessionId !== sessionId) throw new Error("\u0447\u0430\u0442 \u0441\u043C\u0435\u043D\u0438\u043B\u0441\u044F");
     assertAttachRoom(this.pending.length, prepared.length);
     this.pending.push(...prepared);
@@ -2648,7 +2737,12 @@ var AgentView = class extends import_obsidian.ItemView {
     host.hidden = this.pending.length === 0;
     for (const item of this.pending) {
       const chip = host.createDiv({ cls: "agent-attach" });
-      chip.createEl("img", { attr: { src: "data:" + item.mime + ";base64," + item.base64, alt: "" } });
+      if (item.kind === "image") {
+        chip.createEl("img", { attr: { src: "data:" + item.mime + ";base64," + item.base64, alt: "" } });
+      } else {
+        const icon = chip.createSpan({ cls: "agent-attach-icon", attr: { "aria-hidden": "true" } });
+        (0, import_obsidian.setIcon)(icon, "file-text");
+      }
       chip.createSpan({ text: item.name });
       iconButton(chip, "x", "\u0443\u0431\u0440\u0430\u0442\u044C " + item.name).addEventListener("click", () => {
         this.pending = this.pending.filter((other) => other !== item);

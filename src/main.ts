@@ -1,5 +1,5 @@
 import { Component, FuzzySuggestModal, ItemView, MarkdownRenderer, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, WorkspaceLeaf, requestUrl, setIcon, setTooltip, type App, type DropdownComponent } from "obsidian";
-import { assertAttachRoom, messageContent, pickFiles, prepareImage, userLine, type Attachment } from "./attach.ts";
+import { assertAttachRoom, filePickerAccept, messageContent, pickFiles, prepareFile, userLine, type Attachment } from "./attach.ts";
 import { assertModeTool, readTurnText, runAgent, systemPrompt, visibleTools, type ChatMessage } from "./agent.ts";
 import { contextLabel, newSession, nextContextUsed, sessionTitle, sessionsFromSaved, stripImages, type ChatLine, type Session } from "./chats.ts";
 import { listedModels, modelMenuLabel, modelNotes, type ListedModel } from "./models.ts";
@@ -644,8 +644,8 @@ class AgentView extends ItemView {
     const fileHit = context.createDiv({ cls: "agent-file-hit" });
     const fileMark = fileHit.createDiv({ cls: "clickable-icon agent-icon", attr: { "aria-hidden": "true" } });
     setIcon(fileMark, "paperclip");
-    setTooltip(fileHit, "выбрать картинку");
-    const fileInput = fileHit.createEl("input", { attr: { type: "file", accept: "image/*", multiple: "multiple", "aria-label": "выбрать картинку" } });
+    setTooltip(fileHit, "выбрать картинку или текст");
+    const fileInput = fileHit.createEl("input", { attr: { type: "file", accept: filePickerAccept(), multiple: "multiple", "aria-label": "выбрать картинку или текст" } });
     fileInput.addEventListener("change", () => {
       const files = pickFiles(fileInput);
       if (files.length === 0) return;
@@ -857,7 +857,7 @@ class AgentView extends ItemView {
     const text = this.inputEl?.value.trim() ?? "";
     const attachments = this.pending.slice();
     if (!text && attachments.length === 0) return;
-    if (attachments.length > 0) {
+    if (attachments.some((item) => item.kind === "image")) {
       const model = this.activeListedModel();
       if (model?.images === false) {
         new Notice("модель " + model.id + " без картинок");
@@ -889,7 +889,7 @@ class AgentView extends ItemView {
     const sessionId = this.plugin.sessionId;
     assertAttachRoom(this.pending.length, 1);
     const bytes = new Uint8Array(await this.app.vault.readBinary(file));
-    const attachment = await prepareImage(file.name, bytes, heicToJpeg);
+    const attachment = await prepareFile(file.name, bytes, heicToJpeg);
     if (this.plugin.sessionId !== sessionId) throw new Error("чат сменился");
     assertAttachRoom(this.pending.length, 1);
     this.pending.push(attachment);
@@ -901,7 +901,7 @@ class AgentView extends ItemView {
     if (files.length === 0) return;
     assertAttachRoom(this.pending.length, files.length);
     const prepared: Attachment[] = [];
-    for (const file of files) prepared.push(await prepareImage(file.name, new Uint8Array(await file.arrayBuffer()), heicToJpeg));
+    for (const file of files) prepared.push(await prepareFile(file.name, new Uint8Array(await file.arrayBuffer()), heicToJpeg));
     if (this.plugin.sessionId !== sessionId) throw new Error("чат сменился");
     assertAttachRoom(this.pending.length, prepared.length);
     this.pending.push(...prepared);
@@ -915,7 +915,12 @@ class AgentView extends ItemView {
     host.hidden = this.pending.length === 0;
     for (const item of this.pending) {
       const chip = host.createDiv({ cls: "agent-attach" });
-      chip.createEl("img", { attr: { src: "data:" + item.mime + ";base64," + item.base64, alt: "" } });
+      if (item.kind === "image") {
+        chip.createEl("img", { attr: { src: "data:" + item.mime + ";base64," + item.base64, alt: "" } });
+      } else {
+        const icon = chip.createSpan({ cls: "agent-attach-icon", attr: { "aria-hidden": "true" } });
+        setIcon(icon, "file-text");
+      }
       chip.createSpan({ text: item.name });
       iconButton(chip, "x", "убрать " + item.name).addEventListener("click", () => {
         this.pending = this.pending.filter((other) => other !== item);

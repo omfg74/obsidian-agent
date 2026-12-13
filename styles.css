@@ -279,6 +279,21 @@
   flex: none;
 }
 
+.agent-attach .agent-attach-icon {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.agent-attach .agent-attach-icon svg.svg-icon {
+  width: 16px;
+  height: 16px;
+}
+
 .agent-attach span {
   overflow: hidden;
   text-overflow: ellipsis;

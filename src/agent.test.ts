@@ -690,7 +690,7 @@ test("append_note дописывает в конец и под заголово�
 test("save_attachment кладёт байты вложения и вставляет ссылку", async () => {
   const { fs, files, images } = memoryFs();
   const shot = Uint8Array.from([9, 8, 7]);
-  const attachments: Attachment[] = [{ name: "снимок.png", mime: "image/png", base64: bytesToBase64(shot) }];
+  const attachments: Attachment[] = [{ kind: "image", name: "снимок.png", mime: "image/png", base64: bytesToBase64(shot) }];
   const saved = await dispatchTool(fs, "save_attachment", { name: "снимок.png", path: "снимок.png", note: "лекция" }, undefined, attachments);
   assert.equal(saved.text, "сохранил снимок.png и вставил в лекция.md");
   assert.deepEqual(images.get("снимок.png"), shot);
@@ -706,4 +706,12 @@ test("save_attachment кладёт байты вложения и вставля
   const only = await dispatchTool(fs, "save_attachment", { name: "снимок.png", path: "только.png" }, undefined, attachments);
   assert.equal(only.text, "сохранил только.png");
   assert.equal(files.get("лекция.md"), "Было так.\n\n![[снимок.png]]\n");
+});
+
+test("save_attachment сохраняет текстовое вложение как utf-8 байты", async () => {
+  const { fs, images } = memoryFs();
+  const attachments: Attachment[] = [{ kind: "text", name: "заметка.md", text: "# заголовок" }];
+  const saved = await dispatchTool(fs, "save_attachment", { name: "заметка.md", path: "заметка.md" }, undefined, attachments);
+  assert.equal(saved.text, "сохранил заметка.md");
+  assert.equal(new TextDecoder().decode(images.get("заметка.md")), "# заголовок");
 });
