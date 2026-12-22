@@ -1,5 +1,6 @@
 import { Component, FuzzySuggestModal, ItemView, MarkdownRenderer, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, WorkspaceLeaf, requestUrl, setIcon, setTooltip, type App, type DropdownComponent } from "obsidian";
-import { assertAttachRoom, filePickerAccept, messageContent, pickFiles, prepareFile, userLine, type Attachment } from "./attach.ts";
+import { assertAttachRoom, filePickerAccept, messageContent, pasteFiles, pickFiles, prepareFile, userLine, type Attachment } from "./attach.ts";
+import { DOCUMENT_EXTENSIONS } from "./documents.ts";
 import { assertModeTool, readTurnText, runAgent, systemPrompt, visibleTools, type ChatMessage } from "./agent.ts";
 import { contextLabel, newSession, nextContextUsed, sessionTitle, sessionsFromSaved, stripImages, type ChatLine, type Session } from "./chats.ts";
 import { listedModels, modelMenuLabel, modelNotes, type ListedModel } from "./models.ts";
@@ -640,8 +641,8 @@ class AgentView extends ItemView {
     const fileHit = context.createDiv({ cls: "agent-file-hit" });
     const fileMark = fileHit.createDiv({ cls: "clickable-icon agent-icon", attr: { "aria-hidden": "true" } });
     setIcon(fileMark, "paperclip");
-    setTooltip(fileHit, "выбрать картинку или текст");
-    const fileInput = fileHit.createEl("input", { attr: { type: "file", accept: filePickerAccept(), multiple: "multiple", "aria-label": "выбрать картинку или текст" } });
+    setTooltip(fileHit, "выбрать файл");
+    const fileInput = fileHit.createEl("input", { attr: { type: "file", accept: filePickerAccept(), multiple: "multiple", "aria-label": "выбрать файл" } });
     fileInput.addEventListener("change", () => {
       const files = pickFiles(fileInput);
       if (files.length === 0) return;
@@ -867,15 +868,15 @@ class AgentView extends ItemView {
   }
 
   private onPaste(event: ClipboardEvent) {
-    const files = pastedFiles(event.clipboardData);
-    if (files.length === 0) return;
+    const files = pasteFiles(event.clipboardData);
+    if (files === null) return;
     event.preventDefault();
     void this.attachFiles(files).catch(noticeError);
   }
 
   private async attachClipboard() {
     try {
-      await this.attachFiles(await clipboardImages());
+      await this.attachFiles(await clipboardFiles());
     } catch (err) {
       noticeError(err);
     }
@@ -1273,12 +1274,12 @@ class VaultImageModal extends FuzzySuggestModal<TFile> {
   constructor(app: App, onPick: (file: TFile) => void) {
     super(app);
     this.onPick = onPick;
-    this.emptyStateText = "в хранилище нет такой картинки";
-    this.setPlaceholder("картинка в хранилище");
+    this.emptyStateText = "в хранилище нет картинки или документа";
+    this.setPlaceholder("файл в хранилище");
   }
 
   getItems(): TFile[] {
-    return this.app.vault.getFiles().filter((file) => VAULT_IMAGE.test(file.extension));
+    return this.app.vault.getFiles().filter((file) => VAULT_IMAGE.test(file.extension) || DOCUMENT_EXTENSIONS.has(file.extension.toLowerCase()));
   }
 
   getItemText(file: TFile): string {
@@ -1301,32 +1302,26 @@ function dragHasFiles(event: DragEvent): boolean {
   return Array.from(types).includes("Files");
 }
 
-function pastedFiles(data: DataTransfer | null): File[] {
-  if (!data) return [];
-  const fromList = Array.from(data.files);
-  if (fromList.length > 0) return fromList;
-  const out: File[] = [];
-  for (const item of Array.from(data.items)) {
-    if (item.kind !== "file") continue;
-    const file = item.getAsFile();
-    if (file) out.push(file);
+async function clipboardFiles(): Promise<File[]> {
+  const clip = navigator.clipboard;
+  if (!clip) throw new Error("буфер обмена недоступен");
+  let files: File[] = [];
+  if (typeof clip.read === "function") {
+    try {
+      for (const item of await clip.read()) {
+        const type = item.types.find((entry) => entry.startsWith("image/"));
+        if (!type) continue;
+        const blob = await item.getType(type);
+        files.push(new File([blob], "буфер." + clipboardExt(type), { type }));
+      }
+    } catch {
+      files = [];
+    }
   }
-  return out;
-}
-
-async function clipboardImages(): Promise<File[]> {
-  const read = navigator.clipboard?.read;
-  if (typeof read !== "function") throw new Error("буфер обмена недоступен");
-  const items = await read.call(navigator.clipboard);
-  const files: File[] = [];
-  for (const item of items) {
-    const type = item.types.find((entry) => entry.startsWith("image/"));
-    if (!type) continue;
-    const blob = await item.getType(type);
-    files.push(new File([blob], "буфер." + clipboardExt(type), { type }));
-  }
-  if (files.length === 0) throw new Error("в буфере нет картинки");
-  return files;
+  if (files.length > 0) return files;
+  const text = typeof clip.readText === "function" ? await clip.readText().catch(() => "") : "";
+  if (text.trim()) return [new File([text], "буфер.txt", { type: "text/plain" })];
+  throw new Error("в буфере нет картинки или текста");
 }
 
 function clipboardExt(type: string): string {

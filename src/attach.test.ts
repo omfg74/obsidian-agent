@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertAttachRoom, filePickerAccept, messageContent, pickFiles, prepareFile, prepareImage, userLine, type Attachment } from "./attach.ts";
+import { assertAttachRoom, filePickerAccept, messageContent, pasteFiles, pickFiles, prepareFile, prepareImage, userLine, type Attachment } from "./attach.ts";
 import { stripImages } from "./chats.ts";
 import type { ChatMessage } from "./agent.ts";
 
@@ -138,6 +138,55 @@ test("повторный выбор того же файла снова возв
   assert.deepEqual(input.writes, ["", ""]);
 });
 
+// Фейк DataTransfer: getData для text/plain, files и items с getAsFile.
+function fakeData(opts: { text?: string; files?: File[] }): DataTransfer {
+  const files = opts.files ?? [];
+  const items = files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file }));
+  return {
+    getData: (type: string) => (type === "text/plain" ? opts.text ?? "" : ""),
+    files,
+    items,
+  } as unknown as DataTransfer;
+}
+
+const textFile = new File(["заметка"], "заметка.txt", { type: "text/plain" });
+const pdfFile = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], "док.pdf", { type: "application/pdf" });
+const imageFile = new File([png], "кадр.png", { type: "image/png" });
+
+test("pasteFiles: обычный текст без файлов поле вставляет само", () => {
+  assert.equal(pasteFiles(fakeData({ text: "просто текст" })), null);
+  assert.equal(pasteFiles(fakeData({ text: "текст", files: [] })), null);
+  assert.equal(pasteFiles(null), null);
+});
+
+test("pasteFiles: Word и Excel кладут текст вместе с картинкой-копией — побеждает текст", () => {
+  const data = fakeData({ text: "таблица скопирована", files: [imageFile] });
+  assert.equal(pasteFiles(data), null);
+  // Текст из одних пробелов текстом не считается: картинка-копия прикладывается.
+  assert.deepEqual(pasteFiles(fakeData({ text: "  \n  ", files: [imageFile] })), [imageFile]);
+});
+
+test("pasteFiles: картинка без текста прикладывается", () => {
+  const files = pasteFiles(fakeData({ files: [imageFile] }));
+  assert.deepEqual(files, [imageFile]);
+});
+
+test("pasteFiles: настоящий файл вместе с текстом прикладывается, а не вставляется", () => {
+  // Копия файла из Finder: Chromium может отдать и содержимое в text/plain.
+  assert.deepEqual(pasteFiles(fakeData({ text: "заметка", files: [textFile] })), [textFile]);
+  assert.deepEqual(pasteFiles(fakeData({ text: "отчёт", files: [imageFile, pdfFile] })), [imageFile, pdfFile]);
+  assert.deepEqual(pasteFiles(fakeData({ files: [textFile] })), [textFile]);
+});
+
+test("pasteFiles: html и текст без файлов не мешают вставке текста", () => {
+  const data = {
+    getData: (type: string) => (type === "text/plain" ? "текст" : "<p>html</p>"),
+    files: [],
+    items: [{ kind: "string", type: "text/html", getAsFile: () => null }],
+  } as unknown as DataTransfer;
+  assert.equal(pasteFiles(data), null);
+});
+
 test("prepareFile прикладывает текст как текст, а картинку как картинку", async () => {
   const encoder = new TextEncoder();
   const note = await prepareFile("заметки/Эптех.md", encoder.encode("# заголовок\nтекст"), failDecode);
@@ -150,7 +199,7 @@ test("prepareFile прикладывает текст как текст, а ка
 
 test("prepareFile отвергает чужое расширение, бинарное содержимое, пустой и слишком большой файл", async () => {
   const encoder = new TextEncoder();
-  await assert.rejects(() => prepareFile("архив.zip", encoder.encode("данные"), failDecode), /только картинки и текстовые/);
+  await assert.rejects(() => prepareFile("архив.zip", encoder.encode("данные"), failDecode), /только картинки, текстовые/);
   await assert.rejects(() => prepareFile("обманка.md", Uint8Array.from([0x89, 0x50, 0x00, 0xff, 0xfe]), failDecode), /не читается как текст/);
   await assert.rejects(() => prepareFile("пустой.md", new Uint8Array(), failDecode), /пустой/);
   const big = new Uint8Array(4 * 1024 * 1024 + 1).fill(0x61);

@@ -25,6 +25,267 @@ __export(main_exports, {
 module.exports = __toCommonJS(main_exports);
 var import_obsidian = require("obsidian");
 
+// src/documents.ts
+var DOCUMENT_EXTENSIONS = /* @__PURE__ */ new Set(["docx", "xlsx", "pptx", "odt", "ods", "odp"]);
+var DOCUMENT_TYPE = "\u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B: docx, xlsx, pptx, odt, ods \u0438 odp";
+var DOCUMENT_TOO_BIG = "\u0442\u0435\u043A\u0441\u0442 \u0438\u0437 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u0430 \u0431\u043E\u043B\u044C\u0448\u0435 4 \u041C\u0411";
+var ZIP_BROKEN = "\u0444\u0430\u0439\u043B \u043D\u0435 \u0447\u0438\u0442\u0430\u0435\u0442\u0441\u044F \u043A\u0430\u043A zip-\u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442";
+var EOCD = 101010256;
+var CEN = 33639248;
+var LOC = 67324752;
+async function extractDocumentText(ext, bytes) {
+  if (ext === "docx") return docxText(bytes);
+  if (ext === "xlsx") return xlsxText(bytes);
+  if (ext === "pptx") return pptxText(bytes);
+  if (ext === "odt" || ext === "ods" || ext === "odp") return odfText(bytes);
+  throw new Error(DOCUMENT_TYPE);
+}
+async function docxText(bytes) {
+  const parts = await unzip(bytes);
+  const xml = parts.get("word/document.xml");
+  if (!xml) throw new Error("\u0432\u043D\u0443\u0442\u0440\u0438 \u043D\u0435\u0442 word/document.xml \u2014 \u044D\u0442\u043E \u043D\u0435 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442 Word");
+  let out = "";
+  let inside = false;
+  walkXml(decodeText(xml), {
+    tag: (tag) => {
+      if (tag === "<w:t>" || tag.startsWith("<w:t ")) inside = true;
+      else if (tag === "</w:t>") inside = false;
+      else if (tag.startsWith("<w:tab")) out += "	";
+      else if (tag.startsWith("<w:br") || tag.startsWith("<w:cr")) out += "\n";
+      else if (tag === "</w:p>" || isSelfClosing(tag, "w:p")) out += "\n";
+    },
+    text: (text) => {
+      if (inside) out += text;
+    }
+  });
+  return out;
+}
+async function pptxText(bytes) {
+  const parts = await unzip(bytes);
+  const slides = [];
+  for (const name of parts.keys()) {
+    const match = /^ppt\/slides\/slide(\d+)\.xml$/.exec(name);
+    if (match) slides.push({ n: Number(match[1]), name });
+  }
+  if (slides.length === 0) throw new Error("\u0432\u043D\u0443\u0442\u0440\u0438 \u043D\u0435\u0442 ppt/slides \u2014 \u044D\u0442\u043E \u043D\u0435 \u043F\u0440\u0435\u0437\u0435\u043D\u0442\u0430\u0446\u0438\u044F PowerPoint");
+  slides.sort((a, b) => a.n - b.n);
+  const blocks = [];
+  for (const slide of slides) {
+    let out = "";
+    let inside = false;
+    walkXml(decodeText(parts.get(slide.name)), {
+      tag: (tag) => {
+        if (tag === "<a:t>" || tag.startsWith("<a:t ")) inside = true;
+        else if (tag === "</a:t>") inside = false;
+        else if (tag === "</a:p>" || isSelfClosing(tag, "a:p")) out += "\n";
+      },
+      text: (text) => {
+        if (inside) out += text;
+      }
+    });
+    if (out.trim()) blocks.push("\u0421\u043B\u0430\u0439\u0434 " + slide.n + "\n" + out.trim());
+  }
+  return blocks.join("\n\n");
+}
+async function xlsxText(bytes) {
+  const parts = await unzip(bytes);
+  const sharedXml = parts.get("xl/sharedStrings.xml");
+  const shared = sharedXml ? sharedStrings(decodeText(sharedXml)) : [];
+  const names = sheetOrder(parts);
+  const blocks = [];
+  for (const sheet of names) {
+    const rows = sheetRows(decodeText(parts.get(sheet.part)), shared);
+    if (rows.length === 0) continue;
+    blocks.push("\u041B\u0438\u0441\u0442: " + sheet.name + "\n" + rows.join("\n"));
+  }
+  if (blocks.length === 0) throw new Error("\u0432 \u043A\u043D\u0438\u0433\u0435 \u043D\u0435\u0442 \u0437\u0430\u043F\u043E\u043B\u043D\u0435\u043D\u043D\u044B\u0445 \u043B\u0438\u0441\u0442\u043E\u0432");
+  return blocks.join("\n\n");
+}
+function sheetOrder(parts) {
+  var _a;
+  const workbook = parts.get("xl/workbook.xml");
+  const byRid = /* @__PURE__ */ new Map();
+  if (workbook) {
+    const rels = parts.get("xl/_rels/workbook.xml.rels");
+    if (rels) {
+      for (const tag of openTags(decodeText(rels), /^<Relationship[\s>]/)) {
+        const id = tagAttr(tag, "Id");
+        const target = tagAttr(tag, "Target");
+        if (id && target) byRid.set(id, target.replace(/^\/?(?:xl\/)?/, "xl/"));
+      }
+    }
+    const sheets = [];
+    for (const tag of openTags(decodeText(workbook), /^<sheet[\s>]/)) {
+      const name = tagAttr(tag, "name");
+      const part = byRid.get((_a = tagAttr(tag, "r:id")) != null ? _a : "");
+      if (name && part && parts.has(part)) sheets.push({ name, part });
+    }
+    if (sheets.length > 0) return sheets;
+  }
+  const fallback = [];
+  for (const name of parts.keys()) {
+    const match = /^xl\/worksheets\/sheet(\d+)\.xml$/.exec(name);
+    if (match) fallback.push({ name: "sheet" + match[1], part: name });
+  }
+  fallback.sort((a, b) => Number(a.part.match(/(\d+)/)[1]) - Number(b.part.match(/(\d+)/)[1]));
+  return fallback;
+}
+function sheetRows(xml, shared) {
+  const rows = [];
+  for (const row of matchGroups(xml, /<row(?:\s[^>]*)?>[\s\S]*?<\/row>/g)) {
+    const cells = [];
+    for (const cell of matchGroups(row, /<c(?:\s[^>]*)?\/>|<c(?:\s[^>]*)?>[\s\S]*?<\/c>/g)) {
+      cells.push(cellText(cell, shared).replace(/\s+/g, " ").trim());
+    }
+    const line = cells.join("	").replace(/\t+$/, "");
+    if (line.trim()) rows.push(line);
+  }
+  return rows;
+}
+function cellText(cell, shared) {
+  var _a, _b;
+  const type = (_a = tagAttr(cell, "t")) != null ? _a : "";
+  if (type === "inlineStr") return innerText(cell, /^<t[\s>]/, "</t>");
+  const value = matchGroups(cell, /<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/g)[0];
+  if (value === void 0) return "";
+  if (type === "s") {
+    const index = Number(value);
+    return Number.isInteger(index) ? (_b = shared[index]) != null ? _b : "" : "";
+  }
+  return value;
+}
+function sharedStrings(xml) {
+  const out = [];
+  for (const item of matchGroups(xml, /<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g)) {
+    out.push(innerText(item, /^<t[\s>]/, "</t>"));
+  }
+  return out;
+}
+async function odfText(bytes) {
+  const parts = await unzip(bytes);
+  const xml = parts.get("content.xml");
+  if (!xml) throw new Error("\u0432\u043D\u0443\u0442\u0440\u0438 \u043D\u0435\u0442 content.xml \u2014 \u044D\u0442\u043E \u043D\u0435 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442 OpenDocument");
+  let out = "";
+  walkXml(decodeText(xml), {
+    tag: (tag) => {
+      if (tag.startsWith("<text:tab")) out += "	";
+      else if (tag.startsWith("<text:line-break")) out += "\n";
+      else if (tag.startsWith("<text:s")) out += " ";
+      else if (tag === "</text:p>" || tag === "</text:h>" || isSelfClosing(tag, "text:p") || isSelfClosing(tag, "text:h")) out += "\n";
+    },
+    text: (text) => {
+      out += text;
+    }
+  });
+  return out;
+}
+function walkXml(xml, walker) {
+  const tags = /<(?:"[^"]*"|'[^']*'|[^>"'])*>/g;
+  let last = 0;
+  for (let match = tags.exec(xml); match !== null; match = tags.exec(xml)) {
+    if (match.index > last) walker.text(decodeEntities(xml.slice(last, match.index)));
+    walker.tag(match[0]);
+    last = match.index + match[0].length;
+  }
+  if (last < xml.length) walker.text(decodeEntities(xml.slice(last)));
+}
+function innerText(xml, open, close) {
+  let out = "";
+  let inside = false;
+  walkXml(xml, {
+    tag: (tag) => {
+      if (inside) {
+        if (tag === close || tag.startsWith(close.slice(0, -1) + " ")) inside = false;
+      } else if (open.test(tag)) inside = true;
+    },
+    text: (text) => {
+      if (inside) out += text;
+    }
+  });
+  return out;
+}
+function openTags(xml, pattern) {
+  const out = [];
+  walkXml(xml, { tag: (tag) => {
+    if (pattern.test(tag)) out.push(tag);
+  }, text: () => {
+  } });
+  return out;
+}
+function matchGroups(xml, re) {
+  var _a;
+  const out = [];
+  for (let match = re.exec(xml); match !== null; match = re.exec(xml)) {
+    out.push((_a = match[1]) != null ? _a : match[0]);
+    if (match[0].length === 0) re.lastIndex += 1;
+  }
+  return out;
+}
+function tagAttr(tag, name) {
+  const value = new RegExp("(?:^|\\s)" + name + '="([^"]*)"').exec(tag);
+  return value ? decodeEntities(value[1]) : void 0;
+}
+function isSelfClosing(tag, name) {
+  return tag.startsWith("<" + name) && tag.endsWith("/>");
+}
+function decodeEntities(text) {
+  if (!text.includes("&")) return text;
+  return text.replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10))).replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+function decodeText(bytes) {
+  return new TextDecoder("utf-8").decode(bytes);
+}
+async function unzip(bytes) {
+  const eocd = locateEocd(bytes);
+  if (eocd === -1) throw new Error(ZIP_BROKEN);
+  const count = u16(bytes, eocd + 10);
+  let offset = u32(bytes, eocd + 16);
+  const parts = /* @__PURE__ */ new Map();
+  for (let i = 0; i < count; i++) {
+    if (offset + 46 > bytes.length || u32(bytes, offset) !== CEN) throw new Error(ZIP_BROKEN);
+    const method = u16(bytes, offset + 10);
+    const size = u32(bytes, offset + 20);
+    const nameLen = u16(bytes, offset + 28);
+    const extraLen = u16(bytes, offset + 30);
+    const commentLen = u16(bytes, offset + 32);
+    const local = u32(bytes, offset + 42);
+    const name = decodeText(bytes.subarray(offset + 46, offset + 46 + nameLen));
+    parts.set(name, await entryData(bytes, local, method, size));
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+  return parts;
+}
+function locateEocd(bytes) {
+  const stop = Math.max(0, bytes.length - 22 - 65535);
+  for (let i = bytes.length - 22; i >= stop; i--) {
+    if (u32(bytes, i) === EOCD) return i;
+  }
+  return -1;
+}
+async function entryData(bytes, local, method, size) {
+  if (local + 30 > bytes.length || u32(bytes, local) !== LOC) throw new Error(ZIP_BROKEN);
+  const nameLen = u16(bytes, local + 26);
+  const extraLen = u16(bytes, local + 28);
+  const from = local + 30 + nameLen + extraLen;
+  const raw = bytes.subarray(from, from + size);
+  if (method === 0) return raw;
+  if (method !== 8) throw new Error(ZIP_BROKEN + ": \u043C\u0435\u0442\u043E\u0434 \u0441\u0436\u0430\u0442\u0438\u044F " + method);
+  return inflateRaw(raw);
+}
+async function inflateRaw(raw) {
+  if (typeof DecompressionStream !== "function") throw new Error("\u043E\u043A\u0440\u0443\u0436\u0435\u043D\u0438\u0435 \u043D\u0435 \u0443\u043C\u0435\u0435\u0442 \u0440\u0430\u0441\u043F\u0430\u043A\u043E\u0432\u044B\u0432\u0430\u0442\u044C deflate");
+  const copy = new Uint8Array(raw.byteLength);
+  copy.set(raw);
+  const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+function u16(bytes, at) {
+  return bytes[at] | bytes[at + 1] << 8;
+}
+function u32(bytes, at) {
+  return (bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0;
+}
+
 // src/attach.ts
 var IMAGE_BYTES_LIMIT = 4 * 1024 * 1024;
 var TEXT_BYTES_LIMIT = IMAGE_BYTES_LIMIT;
@@ -32,7 +293,15 @@ var ATTACH_LIMIT = 4;
 var IMAGE_TOO_BIG = "\u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0430 \u0431\u043E\u043B\u044C\u0448\u0435 4 \u041C\u0411";
 var TEXT_TOO_BIG = "\u0442\u0435\u043A\u0441\u0442\u043E\u0432\u044B\u0439 \u0444\u0430\u0439\u043B \u0431\u043E\u043B\u044C\u0448\u0435 4 \u041C\u0411";
 var IMAGE_TYPE = "\u043C\u043E\u0434\u0435\u043B\u044C \u043F\u0440\u0438\u043D\u0438\u043C\u0430\u0435\u0442 png, jpeg, gif \u0438 webp";
-var ATTACH_TYPE = "\u043F\u0440\u0438\u043A\u0440\u0435\u043F\u043B\u044F\u044E\u0442\u0441\u044F \u0442\u043E\u043B\u044C\u043A\u043E \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u0438 \u0442\u0435\u043A\u0441\u0442\u043E\u0432\u044B\u0435 \u0444\u0430\u0439\u043B\u044B";
+var ATTACH_TYPE = "\u043F\u0440\u0438\u043A\u0440\u0435\u043F\u043B\u044F\u044E\u0442\u0441\u044F \u0442\u043E\u043B\u044C\u043A\u043E \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438, \u0442\u0435\u043A\u0441\u0442\u043E\u0432\u044B\u0435 \u0444\u0430\u0439\u043B\u044B \u0438 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u044B (docx, xlsx, pptx, odt, ods, odp)";
+var DOCUMENT_MIMES = [
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.oasis.opendocument.text",
+  "application/vnd.oasis.opendocument.spreadsheet",
+  "application/vnd.oasis.opendocument.presentation"
+];
 var TEXT_EXTENSIONS = /* @__PURE__ */ new Set([
   "md",
   "markdown",
@@ -74,7 +343,7 @@ var TEXT_EXTENSIONS = /* @__PURE__ */ new Set([
   "kt"
 ]);
 function filePickerAccept() {
-  return "image/*,text/*," + Array.from(TEXT_EXTENSIONS).map((ext) => "." + ext).join(",");
+  return "image/*,text/*," + DOCUMENT_MIMES.join(",") + "," + Array.from(TEXT_EXTENSIONS).map((ext) => "." + ext).join(",") + "," + Array.from(DOCUMENT_EXTENSIONS).map((ext) => "." + ext).join(",");
 }
 var EXT = {
   "image/png": "png",
@@ -91,6 +360,28 @@ function pickFiles(fileInput) {
 function assertAttachRoom(have, adding) {
   if (have + adding > ATTACH_LIMIT) throw new Error("\u0431\u043E\u043B\u044C\u0448\u0435 \u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u0432\u043B\u043E\u0436\u0435\u043D\u0438\u0439");
 }
+function pasteFiles(data) {
+  const files = collectPastedFiles(data);
+  if (files.length === 0) return null;
+  if (pastedText(data) !== "" && files.every((file) => file.type.startsWith("image/"))) return null;
+  return files;
+}
+function pastedText(data) {
+  var _a;
+  return ((_a = data == null ? void 0 : data.getData("text/plain")) != null ? _a : "").trim();
+}
+function collectPastedFiles(data) {
+  if (!data) return [];
+  const fromList = Array.from(data.files);
+  if (fromList.length > 0) return fromList;
+  const out = [];
+  for (const item of Array.from(data.items)) {
+    if (item.kind !== "file") continue;
+    const file = item.getAsFile();
+    if (file) out.push(file);
+  }
+  return out;
+}
 async function prepareImage(name, bytes, decodeHeic) {
   if (bytes.byteLength === 0) throw new Error("\u0444\u0430\u0439\u043B \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u043F\u0443\u0441\u0442\u043E\u0439");
   const kind = sniff(bytes);
@@ -101,14 +392,24 @@ async function prepareImage(name, bytes, decodeHeic) {
 }
 async function prepareFile(name, bytes, decodeHeic) {
   if (sniff(bytes) !== null) return prepareImage(name, bytes, decodeHeic);
+  const ext = extensionOf(name);
+  if (DOCUMENT_EXTENSIONS.has(ext)) return prepareDocument(name, bytes);
   return prepareText(name, bytes);
+}
+async function prepareDocument(name, bytes) {
+  if (bytes.byteLength === 0) throw new Error("\u0444\u0430\u0439\u043B \u043F\u0443\u0441\u0442\u043E\u0439");
+  if (bytes.byteLength > TEXT_BYTES_LIMIT) throw new Error(TEXT_TOO_BIG);
+  const text = await extractDocumentText(extensionOf(name), bytes);
+  if (text.trim() === "") throw new Error("\u0432 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u0435 \u043D\u0435\u0442 \u0442\u0435\u043A\u0441\u0442\u0430");
+  if (text.length > TEXT_BYTES_LIMIT) throw new Error(DOCUMENT_TOO_BIG);
+  return { kind: "text", name: textName(name), text };
 }
 function prepareText(name, bytes) {
   if (bytes.byteLength === 0) throw new Error("\u0444\u0430\u0439\u043B \u043F\u0443\u0441\u0442\u043E\u0439");
   const ext = extensionOf(name);
   if (!TEXT_EXTENSIONS.has(ext)) throw new Error(ATTACH_TYPE);
   if (bytes.byteLength > TEXT_BYTES_LIMIT) throw new Error(TEXT_TOO_BIG);
-  const text = decodeText(bytes);
+  const text = decodeText2(bytes);
   if (text === null) throw new Error("\u0444\u0430\u0439\u043B \u043D\u0435 \u0447\u0438\u0442\u0430\u0435\u0442\u0441\u044F \u043A\u0430\u043A \u0442\u0435\u043A\u0441\u0442");
   return { kind: "text", name: textName(name), text };
 }
@@ -116,7 +417,7 @@ function extensionOf(name) {
   const dot = name.lastIndexOf(".");
   return dot === -1 ? "" : name.slice(dot + 1).toLowerCase();
 }
-function decodeText(bytes) {
+function decodeText2(bytes) {
   if (bytes.includes(0)) return null;
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -2450,8 +2751,8 @@ var AgentView = class extends import_obsidian.ItemView {
     const fileHit = context.createDiv({ cls: "agent-file-hit" });
     const fileMark = fileHit.createDiv({ cls: "clickable-icon agent-icon", attr: { "aria-hidden": "true" } });
     (0, import_obsidian.setIcon)(fileMark, "paperclip");
-    (0, import_obsidian.setTooltip)(fileHit, "\u0432\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0443 \u0438\u043B\u0438 \u0442\u0435\u043A\u0441\u0442");
-    const fileInput = fileHit.createEl("input", { attr: { type: "file", accept: filePickerAccept(), multiple: "multiple", "aria-label": "\u0432\u044B\u0431\u0440\u0430\u0442\u044C \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0443 \u0438\u043B\u0438 \u0442\u0435\u043A\u0441\u0442" } });
+    (0, import_obsidian.setTooltip)(fileHit, "\u0432\u044B\u0431\u0440\u0430\u0442\u044C \u0444\u0430\u0439\u043B");
+    const fileInput = fileHit.createEl("input", { attr: { type: "file", accept: filePickerAccept(), multiple: "multiple", "aria-label": "\u0432\u044B\u0431\u0440\u0430\u0442\u044C \u0444\u0430\u0439\u043B" } });
     fileInput.addEventListener("change", () => {
       const files = pickFiles(fileInput);
       if (files.length === 0) return;
@@ -2660,14 +2961,14 @@ var AgentView = class extends import_obsidian.ItemView {
     void this.plugin.ask(text, attachments);
   }
   onPaste(event) {
-    const files = pastedFiles(event.clipboardData);
-    if (files.length === 0) return;
+    const files = pasteFiles(event.clipboardData);
+    if (files === null) return;
     event.preventDefault();
     void this.attachFiles(files).catch(noticeError);
   }
   async attachClipboard() {
     try {
-      await this.attachFiles(await clipboardImages());
+      await this.attachFiles(await clipboardFiles());
     } catch (err) {
       noticeError(err);
     }
@@ -3021,11 +3322,11 @@ var VaultImageModal = class extends import_obsidian.FuzzySuggestModal {
   constructor(app, onPick) {
     super(app);
     this.onPick = onPick;
-    this.emptyStateText = "\u0432 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435 \u043D\u0435\u0442 \u0442\u0430\u043A\u043E\u0439 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438";
-    this.setPlaceholder("\u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0430 \u0432 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435");
+    this.emptyStateText = "\u0432 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435 \u043D\u0435\u0442 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u0438\u043B\u0438 \u0434\u043E\u043A\u0443\u043C\u0435\u043D\u0442\u0430";
+    this.setPlaceholder("\u0444\u0430\u0439\u043B \u0432 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435");
   }
   getItems() {
-    return this.app.vault.getFiles().filter((file) => VAULT_IMAGE.test(file.extension));
+    return this.app.vault.getFiles().filter((file) => VAULT_IMAGE.test(file.extension) || DOCUMENT_EXTENSIONS.has(file.extension.toLowerCase()));
   }
   getItemText(file) {
     return file.path;
@@ -3044,32 +3345,26 @@ function dragHasFiles(event) {
   if (!types) return false;
   return Array.from(types).includes("Files");
 }
-function pastedFiles(data) {
-  if (!data) return [];
-  const fromList = Array.from(data.files);
-  if (fromList.length > 0) return fromList;
-  const out = [];
-  for (const item of Array.from(data.items)) {
-    if (item.kind !== "file") continue;
-    const file = item.getAsFile();
-    if (file) out.push(file);
+async function clipboardFiles() {
+  const clip = navigator.clipboard;
+  if (!clip) throw new Error("\u0431\u0443\u0444\u0435\u0440 \u043E\u0431\u043C\u0435\u043D\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D");
+  let files = [];
+  if (typeof clip.read === "function") {
+    try {
+      for (const item of await clip.read()) {
+        const type = item.types.find((entry) => entry.startsWith("image/"));
+        if (!type) continue;
+        const blob = await item.getType(type);
+        files.push(new File([blob], "\u0431\u0443\u0444\u0435\u0440." + clipboardExt(type), { type }));
+      }
+    } catch (e) {
+      files = [];
+    }
   }
-  return out;
-}
-async function clipboardImages() {
-  var _a;
-  const read = (_a = navigator.clipboard) == null ? void 0 : _a.read;
-  if (typeof read !== "function") throw new Error("\u0431\u0443\u0444\u0435\u0440 \u043E\u0431\u043C\u0435\u043D\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D");
-  const items = await read.call(navigator.clipboard);
-  const files = [];
-  for (const item of items) {
-    const type = item.types.find((entry) => entry.startsWith("image/"));
-    if (!type) continue;
-    const blob = await item.getType(type);
-    files.push(new File([blob], "\u0431\u0443\u0444\u0435\u0440." + clipboardExt(type), { type }));
-  }
-  if (files.length === 0) throw new Error("\u0432 \u0431\u0443\u0444\u0435\u0440\u0435 \u043D\u0435\u0442 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438");
-  return files;
+  if (files.length > 0) return files;
+  const text = typeof clip.readText === "function" ? await clip.readText().catch(() => "") : "";
+  if (text.trim()) return [new File([text], "\u0431\u0443\u0444\u0435\u0440.txt", { type: "text/plain" })];
+  throw new Error("\u0432 \u0431\u0443\u0444\u0435\u0440\u0435 \u043D\u0435\u0442 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u0438\u043B\u0438 \u0442\u0435\u043A\u0441\u0442\u0430");
 }
 function clipboardExt(type) {
   const subtype = type.slice("image/".length).toLowerCase().replace(/[^a-z0-9]+/g, "");

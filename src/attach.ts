@@ -1,4 +1,5 @@
 import type { ContentPart } from "./agent.ts";
+import { DOCUMENT_EXTENSIONS, DOCUMENT_TOO_BIG, extractDocumentText } from "./documents.ts";
 
 export const IMAGE_BYTES_LIMIT = 4 * 1024 * 1024;
 export const TEXT_BYTES_LIMIT = IMAGE_BYTES_LIMIT;
@@ -6,7 +7,16 @@ export const ATTACH_LIMIT = 4;
 export const IMAGE_TOO_BIG = "картинка больше 4 МБ";
 export const TEXT_TOO_BIG = "текстовый файл больше 4 МБ";
 export const IMAGE_TYPE = "модель принимает png, jpeg, gif и webp";
-export const ATTACH_TYPE = "прикрепляются только картинки и текстовые файлы";
+export const ATTACH_TYPE = "прикрепляются только картинки, текстовые файлы и документы (docx, xlsx, pptx, odt, ods, odp)";
+
+const DOCUMENT_MIMES = [
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.oasis.opendocument.text",
+  "application/vnd.oasis.opendocument.spreadsheet",
+  "application/vnd.oasis.opendocument.presentation",
+];
 
 export type ImageMime = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
 
@@ -21,7 +31,14 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 
 export function filePickerAccept(): string {
-  return "image/*,text/*," + Array.from(TEXT_EXTENSIONS).map((ext) => "." + ext).join(",");
+  return (
+    "image/*,text/*," +
+    DOCUMENT_MIMES.join(",") +
+    "," +
+    Array.from(TEXT_EXTENSIONS).map((ext) => "." + ext).join(",") +
+    "," +
+    Array.from(DOCUMENT_EXTENSIONS).map((ext) => "." + ext).join(",")
+  );
 }
 
 const EXT: Record<ImageMime, string> = {
@@ -44,6 +61,33 @@ export function assertAttachRoom(have: number, adding: number): void {
   if (have + adding > ATTACH_LIMIT) throw new Error("больше четырёх вложений");
 }
 
+/** Файлы, которые стоит приложить при вставке, или null — пусть поле вставит текст само. */
+export function pasteFiles(data: DataTransfer | null): File[] | null {
+  const files = collectPastedFiles(data);
+  if (files.length === 0) return null;
+  // Word и Excel кладут в буфер рядом с текстом ещё и картинку-копию:
+  // если есть текст, а файлы — только картинки, поле вставляет текст само.
+  if (pastedText(data) !== "" && files.every((file) => file.type.startsWith("image/"))) return null;
+  return files;
+}
+
+function pastedText(data: DataTransfer | null): string {
+  return (data?.getData("text/plain") ?? "").trim();
+}
+
+function collectPastedFiles(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const fromList = Array.from(data.files);
+  if (fromList.length > 0) return fromList;
+  const out: File[] = [];
+  for (const item of Array.from(data.items)) {
+    if (item.kind !== "file") continue;
+    const file = item.getAsFile();
+    if (file) out.push(file);
+  }
+  return out;
+}
+
 export async function prepareImage(
   name: string,
   bytes: Uint8Array,
@@ -63,7 +107,18 @@ export async function prepareFile(
   decodeHeic: (bytes: Uint8Array) => Promise<Uint8Array>,
 ): Promise<Attachment> {
   if (sniff(bytes) !== null) return prepareImage(name, bytes, decodeHeic);
+  const ext = extensionOf(name);
+  if (DOCUMENT_EXTENSIONS.has(ext)) return prepareDocument(name, bytes);
   return prepareText(name, bytes);
+}
+
+async function prepareDocument(name: string, bytes: Uint8Array): Promise<TextAttachment> {
+  if (bytes.byteLength === 0) throw new Error("файл пустой");
+  if (bytes.byteLength > TEXT_BYTES_LIMIT) throw new Error(TEXT_TOO_BIG);
+  const text = await extractDocumentText(extensionOf(name), bytes);
+  if (text.trim() === "") throw new Error("в документе нет текста");
+  if (text.length > TEXT_BYTES_LIMIT) throw new Error(DOCUMENT_TOO_BIG);
+  return { kind: "text", name: textName(name), text };
 }
 
 function prepareText(name: string, bytes: Uint8Array): TextAttachment {
