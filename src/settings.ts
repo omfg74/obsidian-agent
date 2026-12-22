@@ -150,12 +150,32 @@ export const AGENT_MODES = ["chat", "write", "delete", "all"] as const;
 
 export type AgentMode = (typeof AGENT_MODES)[number];
 
+export const DEFAULT_HISTORY_KEEP = 6;
+export const HISTORY_KEEP_MIN = 0;
+export const HISTORY_KEEP_MAX = 50;
+
+/**
+ * Разбор поля «Полных результатов инструментов»: допустимо только целое
+ * от HISTORY_KEEP_MIN до HISTORY_KEEP_MAX, окружённое пробелами. Пустая
+ * строка и «мусор» ("1e1", "0x10", "+5", "1.5") — null: в отличие от
+ * Number, пустой ввод не превращается в 0 и не сохраняет настройку молча.
+ */
+export function parseHistoryKeepInput(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const keep = Number(trimmed);
+  if (keep < HISTORY_KEEP_MIN || keep > HISTORY_KEEP_MAX) return null;
+  return keep;
+}
+
 export interface AgentSettings {
   providers: Provider[];
   activeId: string;
   maxSteps: number;
   mode: AgentMode;
   web: boolean;
+  /** Сколько последних результатов инструментов остаются целиком. */
+  historyKeep: number;
 }
 
 export function freshSettings(): AgentSettings {
@@ -165,6 +185,7 @@ export function freshSettings(): AgentSettings {
     maxSteps: 8,
     mode: "all",
     web: true,
+    historyKeep: DEFAULT_HISTORY_KEEP,
   };
 }
 
@@ -253,10 +274,11 @@ export function settingsFromSaved(saved: unknown): AgentSettings {
   const maxSteps = readSteps(data.maxSteps);
   const mode = readMode(data.mode);
   const web = readWeb(data.web);
+  const historyKeep = readHistoryKeep(data.historyKeep);
   if ("providers" in data) {
     const providers = readProviders(data.providers);
     const activeId = typeof data.activeId === "string" ? data.activeId : "";
-    return { providers, activeId, maxSteps, mode, web };
+    return { providers, activeId, maxSteps, mode, web, historyKeep };
   }
   if ("base" in data || "key" in data || "model" in data) {
     const provider: Provider = {
@@ -266,9 +288,9 @@ export function settingsFromSaved(saved: unknown): AgentSettings {
       key: typeof data.key === "string" ? data.key : "",
       model: typeof data.model === "string" ? data.model.trim() : "",
     };
-    return { providers: [provider], activeId: provider.id, maxSteps, mode, web };
+    return { providers: [provider], activeId: provider.id, maxSteps, mode, web, historyKeep };
   }
-  return { ...freshSettings(), maxSteps, mode, web };
+  return { ...freshSettings(), maxSteps, mode, web, historyKeep };
 }
 
 function readWeb(value: unknown): boolean {
@@ -287,6 +309,12 @@ function readSteps(value: unknown): number {
   if (value === undefined) return 8;
   if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_STEPS) return value;
   throw new Error("шаги в настройках повреждены");
+}
+
+function readHistoryKeep(value: unknown): number {
+  if (value === undefined) return DEFAULT_HISTORY_KEEP;
+  if (typeof value === "number" && Number.isInteger(value) && value >= HISTORY_KEEP_MIN && value <= HISTORY_KEEP_MAX) return value;
+  throw new Error("история в настройках повреждена");
 }
 
 function readProviders(value: unknown): Provider[] {

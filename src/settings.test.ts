@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assignProviderBase, chatCompletionsUrl, freshSettings, modelsEndpoint, presetById, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved } from "./settings.ts";
+import { DEFAULT_HISTORY_KEEP, assignProviderBase, chatCompletionsUrl, freshSettings, modelsEndpoint, parseHistoryKeepInput, presetById, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved } from "./settings.ts";
 
 test("служебное имя провайдера показывается как адрес", () => {
   assert.equal(providerLabel({ id: "saved", name: "основной", base: "https://api.openai.com/v1", key: "", model: "" }), "api.openai.com");
@@ -159,6 +159,48 @@ test("шаги принимаются до 100 и не выше", () => {
   assert.equal(settingsFromSaved({ providers: [], maxSteps: 100 }).maxSteps, 100);
   assert.throws(() => settingsFromSaved({ providers: [], maxSteps: 101 }), /шаги/);
   assert.throws(() => settingsFromSaved({ providers: [], maxSteps: 0 }), /шаги/);
+});
+
+test("historyKeep по умолчанию 6, старые настройки читаются без поля", () => {
+  assert.equal(freshSettings().historyKeep, DEFAULT_HISTORY_KEEP);
+  assert.equal(settingsFromSaved({ providers: [] }).historyKeep, 6);
+  assert.equal(settingsFromSaved({ base: "https://api.example/v1", key: "", model: "m" }).historyKeep, 6);
+  assert.equal(settingsFromSaved({}).historyKeep, 6);
+});
+
+test("historyKeep читает валидные значения и границы", () => {
+  assert.equal(settingsFromSaved({ providers: [], historyKeep: 0 }).historyKeep, 0);
+  assert.equal(settingsFromSaved({ providers: [], historyKeep: 6 }).historyKeep, 6);
+  assert.equal(settingsFromSaved({ providers: [], historyKeep: 50 }).historyKeep, 50);
+  assert.equal(settingsFromSaved({ base: "https://api.example/v1", key: "", model: "m", historyKeep: 12 }).historyKeep, 12);
+});
+
+test("битый historyKeep не подменяется молча", () => {
+  for (const bad of [1.5, -1, 51, "6", null, {}, [], NaN, Infinity, true]) {
+    assert.throws(() => settingsFromSaved({ providers: [], historyKeep: bad }), /история в настройках повреждена/, "ожидалась ошибка для " + String(bad));
+  }
+});
+
+test("parseHistoryKeepInput: пустая строка — не ноль", () => {
+  // Number("") === 0 и Number("   ") === 0: пустой ввод поля настроек
+  // не должен молча сохранять historyKeep = 0.
+  assert.equal(parseHistoryKeepInput(""), null);
+  assert.equal(parseHistoryKeepInput("   "), null);
+  assert.equal(parseHistoryKeepInput("\t "), null);
+});
+
+test("parseHistoryKeepInput: принимает только целое 0–50", () => {
+  assert.equal(parseHistoryKeepInput("0"), 0);
+  assert.equal(parseHistoryKeepInput("6"), 6);
+  assert.equal(parseHistoryKeepInput("50"), 50);
+  assert.equal(parseHistoryKeepInput(" 6 "), 6);
+  assert.equal(parseHistoryKeepInput("07"), 7);
+});
+
+test("parseHistoryKeepInput: форматы, которые пропускает Number, отклоняются", () => {
+  for (const bad of ["1e1", "0x10", "+5", "-1", "1.5", "51", "abc", "6 шт", "99999999999999999999", "六"]) {
+    assert.equal(parseHistoryKeepInput(bad), null, "ожидался null для " + bad);
+  }
 });
 
 test("режим сохраняется, старые настройки остаются all", () => {

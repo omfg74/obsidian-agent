@@ -3,9 +3,10 @@ import { assertAttachRoom, filePickerAccept, messageContent, pasteFiles, pickFil
 import { DOCUMENT_EXTENSIONS } from "./documents.ts";
 import { assertModeTool, readTurnText, runAgent, systemPrompt, visibleTools, type ChatMessage } from "./agent.ts";
 import { contextLabel, newSession, nextContextUsed, sessionTitle, sessionsFromSaved, stripImages, type ChatLine, type Session } from "./chats.ts";
+import { compactHistory, trimHistory, SESSION_HISTORY_CHARS_LIMIT } from "./history.ts";
 import { listedModels, modelMenuLabel, modelNotes, type ListedModel } from "./models.ts";
 import { capacitorOptions, httpRoute, readHttpResult, withDeadline, type HttpInit } from "./http.ts";
-import { AGENT_MODES, assignProviderBase, chatCompletionsUrl, freshSettings, MAX_STEPS, modelsEndpoint, newProviderId, presetById, PROVIDER_PRESETS, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved, type AgentMode, type AgentSettings, type Provider } from "./settings.ts";
+import { AGENT_MODES, assignProviderBase, chatCompletionsUrl, freshSettings, HISTORY_KEEP_MAX, HISTORY_KEEP_MIN, MAX_STEPS, modelsEndpoint, newProviderId, parseHistoryKeepInput, presetById, PROVIDER_PRESETS, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved, type AgentMode, type AgentSettings, type Provider } from "./settings.ts";
 import { readOpenNote, releaseEditorSave, writeOpenNote, type OpenEditor } from "./note-write.ts";
 import { dispatchTool, type VaultFs, type WebHttp } from "./vault.ts";
 
@@ -189,9 +190,12 @@ export default class AgentPlugin extends Plugin {
   }
 
   async saveSettings() {
+    // Картинки убираются всегда; по размеру отбрасываются только самые
+    // старые целые ходы сохраняемой копии. История в памяти не режется.
     const sessions = this.sessions.map((session) => {
       const stored = stripImages(session.history);
-      return { ...session, history: stored.history, imagesOmitted: session.imagesOmitted || stored.imagesOmitted };
+      const trimmed = trimHistory(stored.history, SESSION_HISTORY_CHARS_LIMIT);
+      return { ...session, history: trimmed.history, imagesOmitted: session.imagesOmitted || stored.imagesOmitted };
     });
     await this.saveData({ ...this.settings, sessions, sessionId: this.sessionId, focusPath: this.focusPath, focusFollow: this.focusFollow });
   }
@@ -251,7 +255,8 @@ export default class AgentPlugin extends Plugin {
     this.paint();
     const mode = this.settings.mode;
     const tools = visibleTools(mode, this.settings.web);
-    const messages: ChatMessage[] = [{ role: "system", content: systemPrompt(active, mode, this.settings.web) }, ...session.history.filter((item) => item.role !== "system")];
+    const compacted = compactHistory(session.history.filter((item) => item.role !== "system"), this.settings.historyKeep);
+    const messages: ChatMessage[] = [{ role: "system", content: systemPrompt(active, mode, this.settings.web) }, ...compacted.history];
     try {
       await runAgent({
         messages,
@@ -259,6 +264,12 @@ export default class AgentPlugin extends Plugin {
         shouldStop: () => this.stop,
         onLine: (line) => this.push({ kind: "tool", text: line }),
         post: async (batch) => {
+          // За один длинный ход инструментов может быть много: свежие
+          // накопленные результаты сворачиваем на месте. trimHistory здесь
+          // нельзя: она удаляет сообщения и сдвигает индексы checkpoint.
+          const next = compactHistory(batch, this.settings.historyKeep).history;
+          batch.length = 0;
+          for (const item of next) batch.push(item);
           const turn = await this.post(provider, model, batch, tools);
           if (requestId !== this.requestId || this.stop) throw new Error("остановлено");
           if (turn.usage !== null) session.contextUsed = nextContextUsed(turn.usage);
@@ -280,7 +291,11 @@ export default class AgentPlugin extends Plugin {
       const message = err instanceof Error ? err.message : String(err);
       this.push({ kind: "error", text: message });
     } finally {
-      session.history = messages.filter((item) => item.role !== "system");
+      // Выход по maxSteps/stop возможен сразу после результатов инструментов:
+      // сворачиваем сохранённую историю, чтобы обещание §4.3/§5 SPEC держалось.
+      // compactHistory идемпотентна и длину массива не меняет.
+      const final = compactHistory(messages.filter((item) => item.role !== "system"), this.settings.historyKeep);
+      session.history = final.history;
       this.running = false;
       this.stop = false;
       this.paint();
@@ -1136,6 +1151,20 @@ class AgentSettingTab extends PluginSettingTab {
           return;
         }
         this.plugin.settings.maxSteps = steps;
+        await this.plugin.saveSettings();
+      }));
+    new Setting(containerEl)
+      .setName("Полных результатов инструментов")
+      .setDesc("Сколько последних результатов остаются целиком; более старые заменяются короткой пометкой. " + HISTORY_KEEP_MIN + "–" + HISTORY_KEEP_MAX)
+      .addText((text) => text.setValue(String(this.plugin.settings.historyKeep)).onChange(async (value) => {
+        // Пустой ввод не сохраняем как 0: Number("") === 0 молча отключил
+        // бы полные результаты. Разбор строгий, см. parseHistoryKeepInput.
+        const keep = parseHistoryKeepInput(value);
+        if (keep === null) {
+          new Notice("полных результатов: целое от " + HISTORY_KEEP_MIN + " до " + HISTORY_KEEP_MAX);
+          return;
+        }
+        this.plugin.settings.historyKeep = keep;
         await this.plugin.saveSettings();
       }));
     new Setting(containerEl)
