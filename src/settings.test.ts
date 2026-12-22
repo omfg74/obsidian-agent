@@ -221,6 +221,18 @@ test("сеть включена по умолчанию и читается из
   assert.throws(() => settingsFromSaved({ providers: [], web: 1 }), /настройка поиска повреждена/);
 });
 
+test("автосжатие включено по умолчанию и читается из настроек", () => {
+  assert.equal(freshSettings().autoCompact, true);
+  assert.equal(settingsFromSaved({ providers: [] }).autoCompact, true);
+  assert.equal(settingsFromSaved({ providers: [], autoCompact: false }).autoCompact, false);
+  assert.equal(settingsFromSaved({ providers: [], autoCompact: true }).autoCompact, true);
+  // легаси-формат и пустые настройки тоже получают значение по умолчанию
+  assert.equal(settingsFromSaved({ base: "https://api.example/v1", key: "", model: "m" }).autoCompact, true);
+  assert.equal(settingsFromSaved({}).autoCompact, true);
+  assert.throws(() => settingsFromSaved({ providers: [], autoCompact: "да" }), /настройка сжатия повреждена/);
+  assert.throws(() => settingsFromSaved({ providers: [], autoCompact: 1 }), /настройка сжатия повреждена/);
+});
+
 test("битый провайдер не превращается в рабочий", () => {
   assert.throws(() => settingsFromSaved({ providers: [{ id: "a" }] }), /повреждён|без /);
   assert.throws(() => settingsFromSaved({

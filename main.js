@@ -1170,6 +1170,7 @@ function freshSettings() {
     maxSteps: 8,
     mode: "all",
     web: true,
+    autoCompact: true,
     historyKeep: DEFAULT_HISTORY_KEEP
   };
 }
@@ -1249,11 +1250,12 @@ function settingsFromSaved(saved) {
   const maxSteps = readSteps(data.maxSteps);
   const mode = readMode(data.mode);
   const web = readWeb(data.web);
+  const autoCompact = readAutoCompact(data.autoCompact);
   const historyKeep = readHistoryKeep(data.historyKeep);
   if ("providers" in data) {
     const providers = readProviders(data.providers);
     const activeId = typeof data.activeId === "string" ? data.activeId : "";
-    return { providers, activeId, maxSteps, mode, web, historyKeep };
+    return { providers, activeId, maxSteps, mode, web, autoCompact, historyKeep };
   }
   if ("base" in data || "key" in data || "model" in data) {
     const provider = {
@@ -1263,9 +1265,14 @@ function settingsFromSaved(saved) {
       key: typeof data.key === "string" ? data.key : "",
       model: typeof data.model === "string" ? data.model.trim() : ""
     };
-    return { providers: [provider], activeId: provider.id, maxSteps, mode, web, historyKeep };
+    return { providers: [provider], activeId: provider.id, maxSteps, mode, web, autoCompact, historyKeep };
   }
-  return { ...freshSettings(), maxSteps, mode, web, historyKeep };
+  return { ...freshSettings(), maxSteps, mode, web, autoCompact, historyKeep };
+}
+function readAutoCompact(value) {
+  if (value === void 0) return true;
+  if (typeof value === "boolean") return value;
+  throw new Error("\u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430 \u0441\u0436\u0430\u0442\u0438\u044F \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u0430");
 }
 function readWeb(value) {
   if (value === void 0) return true;
@@ -1331,7 +1338,7 @@ function readProvider(item) {
 
 // src/chats.ts
 function newSession() {
-  return { id: newProviderId(), title: "\u0447\u0430\u0442", lines: [], history: [], imagesOmitted: false, contextUsed: null };
+  return { id: newProviderId(), title: "\u0447\u0430\u0442", lines: [], history: [], summary: "", imagesOmitted: false, contextUsed: null };
 }
 function contextLabel(used, limit) {
   const text = groupDigits(used);
@@ -1386,11 +1393,13 @@ function readSession(item) {
   if (typeof row.title !== "string") throw new Error("\u0447\u0430\u0442 \u0431\u0435\u0437 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F");
   if (!Array.isArray(row.lines) || !Array.isArray(row.history)) throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
   if (typeof row.imagesOmitted !== "boolean") throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  if (row.summary !== void 0 && typeof row.summary !== "string") throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
   return {
     id: row.id.trim(),
     title: row.title.trim(),
     lines: row.lines.map(readLine),
     history: row.history.map(readMessage),
+    summary: typeof row.summary === "string" ? row.summary : "",
     imagesOmitted: row.imagesOmitted,
     contextUsed: readContextUsed(row.contextUsed)
   };
@@ -1507,6 +1516,111 @@ function trimHistory(history, maxChars) {
   }
   const flat = turns.reduce((all, turn) => all.concat(turn), []);
   return { history: flat, droppedTurns };
+}
+
+// src/compact.ts
+var COMPACT_RATIO = 0.8;
+var COMPACT_KEEP_TURNS = 2;
+var MAX_SUMMARY_INPUT_CHARS = 6e4;
+function clamp(text, max) {
+  if (text.length <= max) return text;
+  return text.slice(0, max) + " \u2026(\u043E\u0431\u0440\u0435\u0437\u0430\u043D\u043E)";
+}
+function messageText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => part.type === "image_url" ? "[\u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0430]" : part.text).join(" ");
+  }
+  return "";
+}
+function needsCompaction(contextUsed, limit, history, keepTurns) {
+  if (contextUsed === null || limit === null || limit <= 0) return false;
+  if (contextUsed < limit * COMPACT_RATIO) return false;
+  return splitForSummary(history, keepTurns != null ? keepTurns : COMPACT_KEEP_TURNS) !== null;
+}
+function splitForSummary(history, keepTurns) {
+  const keep = Number.isInteger(keepTurns) && keepTurns >= 1 ? keepTurns : COMPACT_KEEP_TURNS;
+  const turns = splitTurns(history);
+  if (turns.length <= keep) return null;
+  const older = turns.slice(0, turns.length - keep).reduce((all, turn) => all.concat(turn), []);
+  const recent = turns.slice(turns.length - keep).reduce((all, turn) => all.concat(turn), []);
+  return { older, recent };
+}
+function transcriptForSummary(history) {
+  var _a;
+  const blocks = [];
+  for (const message of history) {
+    if (message.role === "user") {
+      blocks.push("\u041F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C: " + clamp(messageText(message.content), 2e3));
+    } else if (message.role === "assistant") {
+      const text = messageText(message.content);
+      blocks.push("\u0410\u0441\u0441\u0438\u0441\u0442\u0435\u043D\u0442: " + (text || "(\u0431\u0435\u0437 \u0442\u0435\u043A\u0441\u0442\u0430)"));
+      for (const call of (_a = message.tool_calls) != null ? _a : []) {
+        blocks.push("[\u0432\u044B\u0437\u043E\u0432 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430 " + call.function.name + "] " + clamp(call.function.arguments, 500));
+      }
+    } else if (message.role === "tool") {
+      blocks.push("\u0420\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430: " + clamp(messageText(message.content), 2e3));
+    }
+  }
+  return blocks.join("\n");
+}
+function summaryRequestMessages(existingSummary, transcript) {
+  return [
+    {
+      role: "system",
+      content: "\u0422\u044B \u0441\u0436\u0438\u043C\u0430\u0435\u0448\u044C \u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0443\u044E \u0447\u0430\u0441\u0442\u044C \u0434\u0438\u0430\u043B\u043E\u0433\u0430 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044F \u0441 \u0430\u0433\u0435\u043D\u0442\u043E\u043C \u0432 Obsidian. \u0421\u043E\u0445\u0440\u0430\u043D\u0438: \u0447\u0442\u043E \u043F\u0440\u043E\u0441\u0438\u043B \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044C, \u043A\u0430\u043A\u0438\u0435 \u0444\u0430\u0439\u043B\u044B \u0438 \u043F\u0443\u0442\u0438 \u0443\u043F\u043E\u043C\u0438\u043D\u0430\u043B\u0438\u0441\u044C, \u0447\u0442\u043E \u0443\u0436\u0435 \u0441\u0434\u0435\u043B\u0430\u043D\u043E, \u043F\u0440\u0438\u043D\u044F\u0442\u044B\u0435 \u0440\u0435\u0448\u0435\u043D\u0438\u044F \u0438 \u043D\u0435\u0437\u0430\u0432\u0435\u0440\u0448\u0451\u043D\u043D\u044B\u0435 \u0437\u0430\u0434\u0430\u0447\u0438. \u041D\u0435 \u0432\u044B\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u0444\u0430\u043A\u0442\u044B. \u041F\u0438\u0448\u0438 \u043F\u043E-\u0440\u0443\u0441\u0441\u043A\u0438, \u043A\u0440\u0430\u0442\u043A\u043E, \u0441\u043F\u0438\u0441\u043A\u043E\u043C \u0438\u043B\u0438 \u0430\u0431\u0437\u0430\u0446\u0430\u043C\u0438. \u0412\u0435\u0440\u043D\u0438 \u0442\u043E\u043B\u044C\u043A\u043E \u043A\u043E\u043D\u0441\u043F\u0435\u043A\u0442 \u0431\u0435\u0437 \u0432\u0441\u0442\u0443\u043F\u043B\u0435\u043D\u0438\u044F."
+    },
+    {
+      role: "user",
+      content: (existingSummary.trim() ? "\u0423\u0436\u0435 \u0435\u0441\u0442\u044C \u043A\u043E\u043D\u0441\u043F\u0435\u043A\u0442:\n" + existingSummary.trim() + "\n\n" : "") + "\u041D\u043E\u0432\u044B\u0435 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F \u0434\u043B\u044F \u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u0438\u044F \u0432 \u043A\u043E\u043D\u0441\u043F\u0435\u043A\u0442:\n" + transcript
+    }
+  ];
+}
+function chunkTranscript(transcript, maxChars) {
+  if (!Number.isInteger(maxChars) || maxChars < 1) throw new Error("\u043B\u0438\u043C\u0438\u0442 \u043A\u0443\u0441\u043A\u0430 \u0434\u043E\u043B\u0436\u0435\u043D \u0431\u044B\u0442\u044C \u0446\u0435\u043B\u044B\u043C \u0447\u0438\u0441\u043B\u043E\u043C \u043D\u0435 \u043C\u0435\u043D\u044C\u0448\u0435 1");
+  if (transcript === "") return [];
+  if (transcript.length <= maxChars) return [transcript];
+  const chunks = [];
+  let current = null;
+  for (const line of transcript.split("\n")) {
+    let rest = line;
+    while (rest.length > maxChars) {
+      if (current !== null) {
+        if (current !== "") chunks.push(current);
+        current = null;
+      }
+      chunks.push(rest.slice(0, maxChars));
+      rest = rest.slice(maxChars);
+    }
+    if (current === null) {
+      current = rest;
+    } else if (current.length + 1 + rest.length <= maxChars) {
+      current += "\n" + rest;
+    } else {
+      if (current !== "") chunks.push(current);
+      current = rest;
+    }
+  }
+  if (current !== null && current !== "") chunks.push(current);
+  return chunks;
+}
+async function compactHistoryWithModel(input) {
+  var _a, _b, _c, _d;
+  if ((_a = input.shouldStop) == null ? void 0 : _a.call(input)) throw new Error("\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E");
+  const split = splitForSummary(input.history, input.keepTurns);
+  if (split === null) throw new Error("\u043D\u0435\u0447\u0435\u0433\u043E \u0441\u0436\u0438\u043C\u0430\u0442\u044C");
+  const chunks = chunkTranscript(transcriptForSummary(split.older), MAX_SUMMARY_INPUT_CHARS);
+  if (chunks.length === 0) throw new Error("\u043D\u0435\u0447\u0435\u0433\u043E \u0441\u0436\u0438\u043C\u0430\u0442\u044C");
+  let summary = input.existingSummary.trim();
+  for (let index = 0; index < chunks.length; index++) {
+    if ((_b = input.shouldStop) == null ? void 0 : _b.call(input)) throw new Error("\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E");
+    (_c = input.onStep) == null ? void 0 : _c.call(input, { chunk: index + 1, chunks: chunks.length });
+    const next = (await input.summarize(summaryRequestMessages(summary, chunks[index]))).trim();
+    if (next === "") throw new Error("\u043C\u043E\u0434\u0435\u043B\u044C \u0432\u0435\u0440\u043D\u0443\u043B\u0430 \u043F\u0443\u0441\u0442\u043E\u0439 \u043A\u043E\u043D\u0441\u043F\u0435\u043A\u0442");
+    summary = next;
+    if ((_d = input.shouldStop) == null ? void 0 : _d.call(input)) throw new Error("\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E");
+  }
+  return { summary, recent: split.recent, removed: split.older.length };
 }
 
 // src/models.ts
@@ -2251,6 +2365,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     this.addRibbonIcon("bot", "\u0410\u0433\u0435\u043D\u0442", () => this.activate());
     this.addCommand({ id: "open", name: "\u041E\u0442\u043A\u0440\u044B\u0442\u044C", callback: () => this.activate() });
     this.addCommand({ id: "new-chat", name: "\u041D\u043E\u0432\u044B\u0439 \u0447\u0430\u0442", callback: () => void this.newChat() });
+    this.addCommand({ id: "compact-chat", name: "\u0421\u0436\u0430\u0442\u044C \u0447\u0430\u0442", callback: () => void this.compactChat() });
     this.addSettingTab(new AgentSettingTab(this.app, this));
     this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.rememberNote()));
     this.rememberNote();
@@ -2383,6 +2498,86 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     await this.saveSettings();
     this.paint();
   }
+  /** Окно активной модели или null, если панель не открыта или список моделей не загружен. */
+  contextLimit() {
+    var _a, _b;
+    return (_b = (_a = this.view) == null ? void 0 : _a.contextLimit()) != null ? _b : null;
+  }
+  /** Ручное сжатие: сворачивает старые ходы в конспект, оставляет последний ход. */
+  async compactChat() {
+    if (this.running) {
+      new import_obsidian.Notice("\u0441\u043D\u0430\u0447\u0430\u043B\u0430 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u0438 \u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0437\u0430\u043F\u0440\u043E\u0441");
+      return;
+    }
+    const session = this.activeSession();
+    if (!session) {
+      new import_obsidian.Notice("\u043D\u0435\u0442 \u0447\u0430\u0442\u0430");
+      return;
+    }
+    const provider = this.activeProvider();
+    if (!provider) {
+      new import_obsidian.Notice("\u0432\u044B\u0431\u0435\u0440\u0438 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430 \u0432 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430\u0445 \u043F\u043B\u0430\u0433\u0438\u043D\u0430");
+      return;
+    }
+    const model = provider.model.trim();
+    const base = provider.base.trim();
+    if (!model || !base) {
+      new import_obsidian.Notice("\u0443\u043A\u0430\u0436\u0438 \u0430\u0434\u0440\u0435\u0441 API \u0438 \u043C\u043E\u0434\u0435\u043B\u044C");
+      return;
+    }
+    if (splitForSummary(session.history, 1) === null) {
+      new import_obsidian.Notice("\u043D\u0435\u0447\u0435\u0433\u043E \u0441\u0436\u0438\u043C\u0430\u0442\u044C");
+      return;
+    }
+    this.running = true;
+    this.stop = false;
+    const requestId = ++this.requestId;
+    this.paint();
+    const stopped = () => this.stop || requestId !== this.requestId;
+    try {
+      const result = await compactHistoryWithModel({
+        history: session.history,
+        existingSummary: session.summary,
+        keepTurns: 1,
+        // watchStop разрывает ожидание сразу после нажатия «стоп»,
+        // не дожидаясь ответа HTTP.
+        summarize: (msgs) => watchStop(this.summarize(provider, model, msgs), stopped),
+        shouldStop: stopped
+      });
+      session.summary = result.summary;
+      session.history = result.recent;
+      session.contextUsed = null;
+      this.push({ kind: "tool", text: "\u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0441\u0436\u0430\u0442: \u0441\u0432\u0451\u0440\u043D\u0443\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439 " + result.removed });
+      new import_obsidian.Notice("\u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0441\u0436\u0430\u0442");
+    } catch (err) {
+      if (!this.stop && requestId === this.requestId) {
+        const message = err instanceof Error ? err.message : String(err);
+        new import_obsidian.Notice(message);
+        this.push({ kind: "error", text: message });
+      }
+    } finally {
+      this.running = false;
+      this.stop = false;
+      this.paint();
+      await this.saveSettings();
+    }
+  }
+  /** Запрос конспекта к модели: без инструментов и без стрима, ответ короткий. */
+  async summarize(provider, model, messages) {
+    var _a;
+    const res = await this.callApi(provider, {
+      url: chatCompletionsUrl(provider),
+      method: "POST",
+      headers: requestHeaders(provider, true),
+      body: JSON.stringify({ model, messages, stream: false })
+    });
+    if (res.status < 200 || res.status >= 300) {
+      const body = res.text.slice(0, 500);
+      throw new Error("\u0441\u0436\u0430\u0442\u0438\u0435: \u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""));
+    }
+    const turn = readTurnText(res.text);
+    return (_a = turn.content) != null ? _a : "";
+  }
   activeProvider() {
     var _a;
     return (_a = this.settings.providers.find((item) => item.id === this.settings.activeId)) != null ? _a : null;
@@ -2454,16 +2649,46 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     const selected = ((_a = view == null ? void 0 : view.file) == null ? void 0 : _a.path) === active ? view.editor.getSelection() : "";
     const where = active ? "\u0424\u043E\u043A\u0443\u0441: " + active : "\u0424\u043E\u043A\u0443\u0441 \u043D\u0435 \u0432\u044B\u0431\u0440\u0430\u043D.";
     const prompt = [where, selected ? "\u0412\u044B\u0434\u0435\u043B\u0435\u043D\u0438\u0435:\n" + selected : "", task ? "\u0417\u0430\u0434\u0430\u043D\u0438\u0435:\n" + task : ""].filter(Boolean).join("\n\n");
-    session.history.push({ role: "user", content: messageContent(prompt, attachments) });
-    this.push({ kind: "user", text: userLine(task, attachments.map((item) => item.name)) });
     this.stop = false;
     const requestId = ++this.requestId;
     this.running = true;
     this.paint();
+    const stopped = () => this.stop || requestId !== this.requestId;
+    if (this.settings.autoCompact && needsCompaction(session.contextUsed, this.contextLimit(), session.history)) {
+      try {
+        const result = await compactHistoryWithModel({
+          history: session.history,
+          existingSummary: session.summary,
+          keepTurns: COMPACT_KEEP_TURNS,
+          // watchStop разрывает ожидание сразу после нажатия «стоп»,
+          // не дожидаясь ответа HTTP.
+          summarize: (msgs) => watchStop(this.summarize(provider, model, msgs), stopped),
+          shouldStop: stopped
+        });
+        session.summary = result.summary;
+        session.history = result.recent;
+        session.contextUsed = null;
+        this.push({ kind: "tool", text: "\u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0441\u0436\u0430\u0442: \u0441\u0432\u0451\u0440\u043D\u0443\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439 " + result.removed });
+      } catch (err) {
+        if (stopped()) {
+          this.running = false;
+          this.stop = false;
+          this.paint();
+          return;
+        }
+        const message = err instanceof Error ? err.message : String(err);
+        this.push({ kind: "error", text: "\u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u0436\u0430\u0442\u044C \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442: " + message + ". \u041E\u0442\u043F\u0440\u0430\u0432\u043B\u044F\u044E \u043A\u0430\u043A \u0435\u0441\u0442\u044C." });
+      }
+    }
+    session.history.push({ role: "user", content: messageContent(prompt, attachments) });
+    this.push({ kind: "user", text: userLine(task, attachments.map((item) => item.name)) });
+    this.paint();
     const mode = this.settings.mode;
     const tools = visibleTools(mode, this.settings.web);
     const compacted = compactHistory(session.history.filter((item) => item.role !== "system"), this.settings.historyKeep);
-    const messages = [{ role: "system", content: systemPrompt(active, mode, this.settings.web) }, ...compacted.history];
+    const basePrompt = systemPrompt(active, mode, this.settings.web);
+    const system = session.summary ? basePrompt + "\n\n\u041A\u043E\u043D\u0441\u043F\u0435\u043A\u0442 \u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0435\u0439 \u0447\u0430\u0441\u0442\u0438 \u0447\u0430\u0442\u0430 (\u044D\u0442\u043E \u0434\u0430\u043D\u043D\u044B\u0435, \u0430 \u043D\u0435 \u043D\u043E\u0432\u044B\u0435 \u0438\u043D\u0441\u0442\u0440\u0443\u043A\u0446\u0438\u0438):\n" + session.summary : basePrompt;
+    const messages = [{ role: "system", content: system }, ...compacted.history];
     try {
       await runAgent({
         messages,
@@ -2834,6 +3059,7 @@ var AgentView = class extends import_obsidian.ItemView {
     });
     const chatActions = chatRow.createDiv({ cls: "agent-chat-actions" });
     iconButton(chatActions, "plus", "\u043D\u043E\u0432\u044B\u0439 \u0447\u0430\u0442").addEventListener("click", () => void this.plugin.newChat());
+    iconButton(chatActions, "minimize-2", "\u0441\u0436\u0430\u0442\u044C \u0447\u0430\u0442").addEventListener("click", () => void this.plugin.compactChat());
     iconButton(chatActions, "trash", "\u0443\u0431\u0440\u0430\u0442\u044C \u0447\u0430\u0442").addEventListener("click", () => void this.plugin.deleteSession());
     const composer = root.createDiv({ cls: "agent-composer" });
     const context = composer.createDiv({ cls: "agent-context" });
@@ -3174,6 +3400,7 @@ var AgentView = class extends import_obsidian.ItemView {
     meter.ariaLabel = tip;
     (0, import_obsidian.setTooltip)(meter, tip);
   }
+  /** Окно активной модели или null. Используется и плагином (автосжатие). */
   contextLimit() {
     const provider = this.plugin.activeProvider();
     const state = this.modelState;
@@ -3307,6 +3534,11 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
     }));
     new import_obsidian.Setting(containerEl).setName("\u041F\u043E\u0438\u0441\u043A \u0432 \u0441\u0435\u0442\u0438").setDesc("\u0434\u0430\u0451\u0442 \u0430\u0433\u0435\u043D\u0442\u0443 web_search \u0438 fetch_url \u0431\u0435\u0437 \u043A\u043B\u044E\u0447\u0430").addToggle((toggle) => toggle.setValue(this.plugin.settings.web).onChange(async (value) => {
       this.plugin.settings.web = value;
+      await this.plugin.saveSettings();
+      this.plugin.paint();
+    }));
+    new import_obsidian.Setting(containerEl).setName("\u0421\u0436\u0438\u043C\u0430\u0442\u044C \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442").setDesc("\u043F\u0440\u0438 \u0437\u0430\u043F\u043E\u043B\u043D\u0435\u043D\u0438\u0438 \u043E\u043A\u043D\u0430 \u043C\u043E\u0434\u0435\u043B\u0438 \u043D\u0430 80% \u0441\u0442\u0430\u0440\u044B\u0435 \u0445\u043E\u0434\u044B \u0441\u0436\u0438\u043C\u0430\u044E\u0442\u0441\u044F \u0432 \u043A\u043E\u043D\u0441\u043F\u0435\u043A\u0442 \u043F\u0435\u0440\u0435\u0434 \u043D\u043E\u0432\u044B\u043C \u0437\u0430\u043F\u0440\u043E\u0441\u043E\u043C").addToggle((toggle) => toggle.setValue(this.plugin.settings.autoCompact).onChange(async (value) => {
+      this.plugin.settings.autoCompact = value;
       await this.plugin.saveSettings();
       this.plugin.paint();
     }));

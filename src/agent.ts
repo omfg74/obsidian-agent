@@ -437,7 +437,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 const STOP_POLL_MS = 50;
 
 // requestUrl и CapacitorHttp не принимают отмену: стоп проверяется, пока ждём ответ.
-function watchStop<T>(pending: Promise<T>, shouldStop: (() => boolean) | undefined): Promise<T> {
+export function watchStop<T>(pending: Promise<T>, shouldStop: (() => boolean) | undefined): Promise<T> {
   if (!shouldStop) return pending;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let settled = false;

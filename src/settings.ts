@@ -174,6 +174,8 @@ export interface AgentSettings {
   maxSteps: number;
   mode: AgentMode;
   web: boolean;
+  /** Автосжатие контекста при заполнении окна модели. */
+  autoCompact: boolean;
   /** Сколько последних результатов инструментов остаются целиком. */
   historyKeep: number;
 }
@@ -185,6 +187,7 @@ export function freshSettings(): AgentSettings {
     maxSteps: 8,
     mode: "all",
     web: true,
+    autoCompact: true,
     historyKeep: DEFAULT_HISTORY_KEEP,
   };
 }
@@ -274,11 +277,12 @@ export function settingsFromSaved(saved: unknown): AgentSettings {
   const maxSteps = readSteps(data.maxSteps);
   const mode = readMode(data.mode);
   const web = readWeb(data.web);
+  const autoCompact = readAutoCompact(data.autoCompact);
   const historyKeep = readHistoryKeep(data.historyKeep);
   if ("providers" in data) {
     const providers = readProviders(data.providers);
     const activeId = typeof data.activeId === "string" ? data.activeId : "";
-    return { providers, activeId, maxSteps, mode, web, historyKeep };
+    return { providers, activeId, maxSteps, mode, web, autoCompact, historyKeep };
   }
   if ("base" in data || "key" in data || "model" in data) {
     const provider: Provider = {
@@ -288,9 +292,15 @@ export function settingsFromSaved(saved: unknown): AgentSettings {
       key: typeof data.key === "string" ? data.key : "",
       model: typeof data.model === "string" ? data.model.trim() : "",
     };
-    return { providers: [provider], activeId: provider.id, maxSteps, mode, web, historyKeep };
+    return { providers: [provider], activeId: provider.id, maxSteps, mode, web, autoCompact, historyKeep };
   }
-  return { ...freshSettings(), maxSteps, mode, web, historyKeep };
+  return { ...freshSettings(), maxSteps, mode, web, autoCompact, historyKeep };
+}
+
+function readAutoCompact(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (typeof value === "boolean") return value;
+  throw new Error("настройка сжатия повреждена");
 }
 
 function readWeb(value: unknown): boolean {

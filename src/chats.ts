@@ -8,12 +8,14 @@ export interface Session {
   title: string;
   lines: ChatLine[];
   history: ChatMessage[];
+  /** Конспект предыдущей части чата (автосжатие контекста). */
+  summary: string;
   imagesOmitted: boolean;
   contextUsed: number | null;
 }
 
 export function newSession(): Session {
-  return { id: newProviderId(), title: "чат", lines: [], history: [], imagesOmitted: false, contextUsed: null };
+  return { id: newProviderId(), title: "чат", lines: [], history: [], summary: "", imagesOmitted: false, contextUsed: null };
 }
 
 export function contextLabel(used: number, limit: number | null): string {
@@ -79,11 +81,14 @@ function readSession(item: unknown): Session {
   if (typeof row.title !== "string") throw new Error("чат без названия");
   if (!Array.isArray(row.lines) || !Array.isArray(row.history)) throw new Error("чат повреждён");
   if (typeof row.imagesOmitted !== "boolean") throw new Error("чат повреждён");
+  // Старый data.json без summary читается: конспект появится при первом сжатии.
+  if (row.summary !== undefined && typeof row.summary !== "string") throw new Error("чат повреждён");
   return {
     id: row.id.trim(),
     title: row.title.trim(),
     lines: row.lines.map(readLine),
     history: row.history.map(readMessage),
+    summary: typeof row.summary === "string" ? row.summary : "",
     imagesOmitted: row.imagesOmitted,
     contextUsed: readContextUsed(row.contextUsed),
   };
