@@ -4,8 +4,6 @@ export interface Provider {
   base: string;
   key: string;
   model: string;
-  /** "open" — ключ можно не задавать. Нет поля — ключ обязателен. */
-  access?: "open";
   /** Корень списка моделей, если это не base. */
   modelsBase?: string;
   preset?: string;
@@ -17,7 +15,6 @@ export interface ProviderPreset {
   id: string;
   name: string;
   base: string;
-  access: "key" | "open";
   hint: string;
   modelsBase?: string;
 }
@@ -28,112 +25,96 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     name: "OpenCode",
     base: "https://opencode.ai/inference/openai/v1",
     modelsBase: "https://opencode.ai/inference/v1",
-    access: "key",
     hint: "Ключ консоли OpenCode. В списке только модели chat completions: Claude, GPT и Gemini у OpenCode идут другим API. Бесплатные модели снаружи отвечают 403.",
   },
   {
     id: "openrouter",
     name: "OpenRouter",
     base: "https://openrouter.ai/api/v1",
-    access: "key",
     hint: "Ключ OpenRouter.",
   },
   {
     id: "openai",
     name: "OpenAI",
     base: "https://api.openai.com/v1",
-    access: "key",
     hint: "Ключ OpenAI.",
   },
   {
     id: "gemini",
     name: "Gemini",
     base: "https://generativelanguage.googleapis.com/v1beta/openai",
-    access: "key",
     hint: "Ключ Google AI Studio.",
   },
   {
     id: "groq",
     name: "Groq",
     base: "https://api.groq.com/openai/v1",
-    access: "key",
     hint: "Ключ Groq.",
   },
   {
     id: "deepseek",
     name: "DeepSeek",
     base: "https://api.deepseek.com/v1",
-    access: "key",
     hint: "Ключ DeepSeek.",
   },
   {
     id: "mistral",
     name: "Mistral",
     base: "https://api.mistral.ai/v1",
-    access: "key",
     hint: "Ключ Mistral.",
   },
   {
     id: "xai",
     name: "xAI",
     base: "https://api.x.ai/v1",
-    access: "key",
     hint: "Ключ xAI.",
   },
   {
     id: "anthropic",
     name: "Anthropic",
     base: "https://api.anthropic.com/v1",
-    access: "key",
     hint: "Ключ Anthropic.",
   },
   {
     id: "cerebras",
     name: "Cerebras",
     base: "https://api.cerebras.ai/v1",
-    access: "key",
     hint: "Ключ Cerebras.",
   },
   {
     id: "fireworks",
     name: "Fireworks",
     base: "https://api.fireworks.ai/inference/v1",
-    access: "key",
     hint: "Ключ Fireworks.",
   },
   {
     id: "sambanova",
     name: "SambaNova",
     base: "https://api.sambanova.ai/v1",
-    access: "key",
     hint: "Ключ SambaNova.",
   },
   {
     id: "huggingface",
     name: "Hugging Face",
     base: "https://router.huggingface.co/v1",
-    access: "key",
     hint: "Ключ Hugging Face.",
   },
   {
     id: "nvidia",
     name: "NVIDIA",
     base: "https://integrate.api.nvidia.com/v1",
-    access: "key",
     hint: "Ключ NVIDIA.",
   },
   {
     id: "minimax",
     name: "MiniMax",
     base: "https://api.minimax.io/v1",
-    access: "key",
     hint: "Ключ MiniMax.",
   },
   {
     id: "cohere",
     name: "Cohere",
     base: "https://api.cohere.com/compatibility/v1",
-    access: "key",
     hint: "Ключ Cohere.",
   },
   {
@@ -141,29 +122,25 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     name: "Perplexity",
     base: "https://api.perplexity.ai",
     modelsBase: "https://api.perplexity.ai/v1",
-    access: "key",
     hint: "Ключ Perplexity.",
   },
   {
     id: "moonshot",
     name: "Moonshot",
     base: "https://api.moonshot.ai/v1",
-    access: "key",
     hint: "Ключ Moonshot.",
   },
   {
     id: "custom",
     name: "Свой",
     base: "",
-    access: "key",
     hint: "Любой OpenAI-совместимый адрес, без /chat/completions.",
   },
   {
     id: "local",
     name: "Локальная",
     base: "",
-    access: "open",
-    hint: "Адрес сервера в сети, без /chat/completions. Например http://192.168.1.10:11434/v1. На iPad модель не запускается. Ключ не обязателен.",
+    hint: "Адрес сервера в сети, без /chat/completions. Например http://192.168.1.10:11434/v1. На iPad модель не запускается.",
   },
 ];
 
@@ -225,19 +202,12 @@ export function providerFromPreset(preset: ProviderPreset, id: string): Provider
     preset: preset.id,
     timeout: 600,
   };
-  if (preset.access === "open") provider.access = "open";
   if (preset.modelsBase) provider.modelsBase = preset.modelsBase;
   return provider;
 }
 
-export function providerNeedsKey(provider: Provider): boolean {
-  return provider.access !== "open";
-}
-
 export function providerCanList(provider: Provider): boolean {
-  if (!provider.base.trim()) return false;
-  if (providerNeedsKey(provider) && !provider.key.trim()) return false;
-  return true;
+  return Boolean(provider.base.trim());
 }
 
 export function assignProviderBase(provider: Provider, base: string): void {
@@ -256,10 +226,7 @@ export function requestHeaders(provider: Provider, json: boolean): Record<string
   const headers: Record<string, string> = {};
   if (json) headers["Content-Type"] = "application/json";
   const key = provider.key.trim();
-  if (!key) {
-    if (providerNeedsKey(provider)) throw new Error("укажи ключ");
-    return headers;
-  }
+  if (!key) return headers;
   headers.Authorization = "Bearer " + key;
   return headers;
 }
@@ -348,10 +315,6 @@ function readProvider(item: unknown): Provider {
     key: row.key,
     model: row.model.trim(),
   };
-  if ("access" in row && row.access !== undefined) {
-    if (row.access !== "key" && row.access !== "open") throw new Error("провайдер с неизвестным доступом");
-    if (row.access === "open") provider.access = "open";
-  }
   if ("modelsBase" in row && row.modelsBase !== undefined) {
     if (typeof row.modelsBase !== "string" || !row.modelsBase.trim()) throw new Error("провайдер с пустым адресом моделей");
     provider.modelsBase = row.modelsBase.trim();

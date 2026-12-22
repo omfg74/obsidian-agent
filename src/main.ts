@@ -4,7 +4,7 @@ import { assertModeTool, readTurnText, runAgent, systemPrompt, visibleTools, typ
 import { contextLabel, newSession, nextContextUsed, sessionTitle, sessionsFromSaved, stripImages, type ChatLine, type Session } from "./chats.ts";
 import { listedModels, modelMenuLabel, modelNotes, type ListedModel } from "./models.ts";
 import { capacitorOptions, httpRoute, readHttpResult, withDeadline, type HttpInit } from "./http.ts";
-import { AGENT_MODES, assignProviderBase, chatCompletionsUrl, freshSettings, MAX_STEPS, modelsEndpoint, newProviderId, presetById, PROVIDER_PRESETS, providerCanList, providerFromPreset, providerLabel, providerNeedsKey, requestHeaders, settingsFromSaved, type AgentMode, type AgentSettings, type Provider } from "./settings.ts";
+import { AGENT_MODES, assignProviderBase, chatCompletionsUrl, freshSettings, MAX_STEPS, modelsEndpoint, newProviderId, presetById, PROVIDER_PRESETS, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved, type AgentMode, type AgentSettings, type Provider } from "./settings.ts";
 import { readOpenNote, releaseEditorSave, writeOpenNote, type OpenEditor } from "./note-write.ts";
 import { dispatchTool, type VaultFs, type WebHttp } from "./vault.ts";
 
@@ -233,10 +233,6 @@ export default class AgentPlugin extends Plugin {
     }
     const model = provider.model.trim();
     const base = provider.base.trim();
-    if (providerNeedsKey(provider) && !provider.key.trim()) {
-      this.push({ kind: "error", text: "укажи ключ в настройках плагина" });
-      return;
-    }
     if (!model || !base) {
       this.push({ kind: "error", text: "укажи адрес API и модель" });
       return;
@@ -1110,7 +1106,7 @@ class AgentSettingTab extends PluginSettingTab {
     let picked = "";
     new Setting(containerEl)
       .setName("Добавить провайдера")
-      .setDesc("Адрес известных сервисов подставится сам. Свой — пустой адрес и ключ. Локальная — адрес сервера в сети, модель на iPad не запускается.")
+      .setDesc("Адрес известных сервисов подставится сам. Свой — пустой адрес. Ключ не обязателен: без него запрос уходит без Authorization. Локальная — адрес сервера в сети, модель на iPad не запускается.")
       .addDropdown((menu) => {
         menu.addOption("", "выбери");
         for (const preset of PROVIDER_PRESETS) menu.addOption(preset.id, preset.name);
@@ -1167,8 +1163,7 @@ class AgentSettingTab extends PluginSettingTab {
         assignProviderBase(provider, value);
         await this.plugin.saveSettings();
       }));
-    const keySetting = new Setting(containerEl).setName("Ключ");
-    if (!providerNeedsKey(provider)) keySetting.setDesc("можно оставить пустым");
+    const keySetting = new Setting(containerEl).setName("Ключ").setDesc("можно оставить пустым");
     keySetting.addText((text) => {
         text.inputEl.type = "password";
         text.setValue(provider.key).onChange(async (value) => {
@@ -1243,7 +1238,7 @@ class AgentSettingTab extends PluginSettingTab {
 
   private async fillModels(setting: Setting, dropdown: DropdownComponent, provider: Provider) {
     if (!providerCanList(provider)) {
-      setting.setDesc(providerNeedsKey(provider) ? "укажи адрес API и ключ, затем нажми «обновить»" : "укажи адрес API, затем нажми «обновить»");
+      setting.setDesc("укажи адрес API, затем нажми «обновить»");
       return;
     }
     try {

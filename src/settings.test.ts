@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assignProviderBase, chatCompletionsUrl, freshSettings, modelsEndpoint, presetById, providerFromPreset, providerLabel, providerNeedsKey, requestHeaders, settingsFromSaved } from "./settings.ts";
+import { assignProviderBase, chatCompletionsUrl, freshSettings, modelsEndpoint, presetById, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved } from "./settings.ts";
 
 test("служебное имя провайдера показывается как адрес", () => {
   assert.equal(providerLabel({ id: "saved", name: "основной", base: "https://api.openai.com/v1", key: "", model: "" }), "api.openai.com");
@@ -57,18 +57,22 @@ test("преднастройки OpenCode и OpenRouter подставляют �
   assert.equal(opencode.modelsBase, "https://opencode.ai/inference/v1");
   assert.equal(modelsEndpoint(opencode), "https://opencode.ai/inference/v1/models");
   assert.equal(chatCompletionsUrl(opencode), "https://opencode.ai/inference/openai/v1/chat/completions");
-  assert.equal(providerNeedsKey(opencode), true);
   assert.equal(openrouter.base, "https://openrouter.ai/api/v1");
   assert.equal(modelsEndpoint(openrouter), "https://openrouter.ai/api/v1/models");
   assert.equal(custom.base, "");
-  assert.equal(custom.access, undefined);
   assert.equal(local.base, "");
-  assert.equal(local.access, "open");
-  assert.equal(providerNeedsKey(local), false);
   assert.deepEqual(requestHeaders(local, false), {});
+  assert.deepEqual(requestHeaders(custom, false), {});
   local.key = "secret";
   assert.deepEqual(requestHeaders(local, true), { "Content-Type": "application/json", Authorization: "Bearer secret" });
-  assert.throws(() => requestHeaders(custom, false), /ключ/);
+});
+
+test("ключ не обязателен: список моделей доступен без него, заголовка Authorization нет", () => {
+  const provider = providerFromPreset(presetById("openrouter")!, "1");
+  assert.equal(providerCanList(provider), true);
+  assert.deepEqual(requestHeaders(provider, true), { "Content-Type": "application/json" });
+  provider.base = "";
+  assert.equal(providerCanList(provider), false);
 });
 
 test("остальные облачные преднастройки указывают на chat completions", () => {
@@ -97,17 +101,16 @@ test("чужой адрес OpenCode больше не берёт его спи�
   assert.equal(modelsEndpoint(provider), "https://example/v1/models");
 });
 
-test("локальный провайдер после адреса остаётся без обязательного ключа", () => {
+test("локальный провайдер после адреса остаётся рабочим", () => {
   const preset = presetById("local");
   if (!preset) throw new Error("нет преднастройки");
   const provider = providerFromPreset(preset, "1");
   assignProviderBase(provider, "http://192.168.1.10:11434/v1");
-  assert.equal(provider.access, "open");
   assert.equal(provider.preset, "local");
-  assert.equal(providerNeedsKey(provider), false);
+  assert.equal(providerCanList(provider), true);
 });
 
-test("сохранённый доступ и адрес моделей читаются, неизвестный доступ нет", () => {
+test("сохранённый адрес моделей читается, старое поле access игнорируется", () => {
   const settings = settingsFromSaved({
     activeId: "local",
     providers: [{
@@ -120,12 +123,8 @@ test("сохранённый доступ и адрес моделей чита�
       preset: "local",
     }],
   });
-  assert.equal(settings.providers[0].access, "open");
   assert.equal(settings.providers[0].preset, "local");
-  assert.equal(providerNeedsKey(settings.providers[0]), false);
-  assert.throws(() => settingsFromSaved({
-    providers: [{ id: "a", name: "A", base: "https://example/v1", key: "", model: "", access: "none" }],
-  }), /доступом/);
+  assert.deepEqual(requestHeaders(settings.providers[0], false), {});
   assert.throws(() => settingsFromSaved({
     providers: [{ id: "a", name: "A", base: "https://example/v1", key: "", model: "", modelsBase: "  " }],
   }), /адресом моделей/);

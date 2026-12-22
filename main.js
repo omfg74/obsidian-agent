@@ -732,112 +732,96 @@ var PROVIDER_PRESETS = [
     name: "OpenCode",
     base: "https://opencode.ai/inference/openai/v1",
     modelsBase: "https://opencode.ai/inference/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 \u043A\u043E\u043D\u0441\u043E\u043B\u0438 OpenCode. \u0412 \u0441\u043F\u0438\u0441\u043A\u0435 \u0442\u043E\u043B\u044C\u043A\u043E \u043C\u043E\u0434\u0435\u043B\u0438 chat completions: Claude, GPT \u0438 Gemini \u0443 OpenCode \u0438\u0434\u0443\u0442 \u0434\u0440\u0443\u0433\u0438\u043C API. \u0411\u0435\u0441\u043F\u043B\u0430\u0442\u043D\u044B\u0435 \u043C\u043E\u0434\u0435\u043B\u0438 \u0441\u043D\u0430\u0440\u0443\u0436\u0438 \u043E\u0442\u0432\u0435\u0447\u0430\u044E\u0442 403."
   },
   {
     id: "openrouter",
     name: "OpenRouter",
     base: "https://openrouter.ai/api/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 OpenRouter."
   },
   {
     id: "openai",
     name: "OpenAI",
     base: "https://api.openai.com/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 OpenAI."
   },
   {
     id: "gemini",
     name: "Gemini",
     base: "https://generativelanguage.googleapis.com/v1beta/openai",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 Google AI Studio."
   },
   {
     id: "groq",
     name: "Groq",
     base: "https://api.groq.com/openai/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 Groq."
   },
   {
     id: "deepseek",
     name: "DeepSeek",
     base: "https://api.deepseek.com/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 DeepSeek."
   },
   {
     id: "mistral",
     name: "Mistral",
     base: "https://api.mistral.ai/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 Mistral."
   },
   {
     id: "xai",
     name: "xAI",
     base: "https://api.x.ai/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 xAI."
   },
   {
     id: "anthropic",
     name: "Anthropic",
     base: "https://api.anthropic.com/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 Anthropic."
   },
   {
     id: "cerebras",
     name: "Cerebras",
     base: "https://api.cerebras.ai/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 Cerebras."
   },
   {
     id: "fireworks",
     name: "Fireworks",
     base: "https://api.fireworks.ai/inference/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 Fireworks."
   },
   {
     id: "sambanova",
     name: "SambaNova",
     base: "https://api.sambanova.ai/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 SambaNova."
   },
   {
     id: "huggingface",
     name: "Hugging Face",
     base: "https://router.huggingface.co/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 Hugging Face."
   },
   {
     id: "nvidia",
     name: "NVIDIA",
     base: "https://integrate.api.nvidia.com/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 NVIDIA."
   },
   {
     id: "minimax",
     name: "MiniMax",
     base: "https://api.minimax.io/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 MiniMax."
   },
   {
     id: "cohere",
     name: "Cohere",
     base: "https://api.cohere.com/compatibility/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 Cohere."
   },
   {
@@ -845,29 +829,25 @@ var PROVIDER_PRESETS = [
     name: "Perplexity",
     base: "https://api.perplexity.ai",
     modelsBase: "https://api.perplexity.ai/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 Perplexity."
   },
   {
     id: "moonshot",
     name: "Moonshot",
     base: "https://api.moonshot.ai/v1",
-    access: "key",
     hint: "\u041A\u043B\u044E\u0447 Moonshot."
   },
   {
     id: "custom",
     name: "\u0421\u0432\u043E\u0439",
     base: "",
-    access: "key",
     hint: "\u041B\u044E\u0431\u043E\u0439 OpenAI-\u0441\u043E\u0432\u043C\u0435\u0441\u0442\u0438\u043C\u044B\u0439 \u0430\u0434\u0440\u0435\u0441, \u0431\u0435\u0437 /chat/completions."
   },
   {
     id: "local",
     name: "\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u0430\u044F",
     base: "",
-    access: "open",
-    hint: "\u0410\u0434\u0440\u0435\u0441 \u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u0432 \u0441\u0435\u0442\u0438, \u0431\u0435\u0437 /chat/completions. \u041D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 http://192.168.1.10:11434/v1. \u041D\u0430 iPad \u043C\u043E\u0434\u0435\u043B\u044C \u043D\u0435 \u0437\u0430\u043F\u0443\u0441\u043A\u0430\u0435\u0442\u0441\u044F. \u041A\u043B\u044E\u0447 \u043D\u0435 \u043E\u0431\u044F\u0437\u0430\u0442\u0435\u043B\u0435\u043D."
+    hint: "\u0410\u0434\u0440\u0435\u0441 \u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u0432 \u0441\u0435\u0442\u0438, \u0431\u0435\u0437 /chat/completions. \u041D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 http://192.168.1.10:11434/v1. \u041D\u0430 iPad \u043C\u043E\u0434\u0435\u043B\u044C \u043D\u0435 \u0437\u0430\u043F\u0443\u0441\u043A\u0430\u0435\u0442\u0441\u044F."
   }
 ];
 var MAX_STEPS = 100;
@@ -912,17 +892,11 @@ function providerFromPreset(preset, id) {
     preset: preset.id,
     timeout: 600
   };
-  if (preset.access === "open") provider.access = "open";
   if (preset.modelsBase) provider.modelsBase = preset.modelsBase;
   return provider;
 }
-function providerNeedsKey(provider) {
-  return provider.access !== "open";
-}
 function providerCanList(provider) {
-  if (!provider.base.trim()) return false;
-  if (providerNeedsKey(provider) && !provider.key.trim()) return false;
-  return true;
+  return Boolean(provider.base.trim());
 }
 function assignProviderBase(provider, base) {
   const next = base.trim();
@@ -939,10 +913,7 @@ function requestHeaders(provider, json) {
   const headers = {};
   if (json) headers["Content-Type"] = "application/json";
   const key = provider.key.trim();
-  if (!key) {
-    if (providerNeedsKey(provider)) throw new Error("\u0443\u043A\u0430\u0436\u0438 \u043A\u043B\u044E\u0447");
-    return headers;
-  }
+  if (!key) return headers;
   headers.Authorization = "Bearer " + key;
   return headers;
 }
@@ -1023,10 +994,6 @@ function readProvider(item) {
     key: row.key,
     model: row.model.trim()
   };
-  if ("access" in row && row.access !== void 0) {
-    if (row.access !== "key" && row.access !== "open") throw new Error("\u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440 \u0441 \u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u043C \u0434\u043E\u0441\u0442\u0443\u043F\u043E\u043C");
-    if (row.access === "open") provider.access = "open";
-  }
   if ("modelsBase" in row && row.modelsBase !== void 0) {
     if (typeof row.modelsBase !== "string" || !row.modelsBase.trim()) throw new Error("\u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440 \u0441 \u043F\u0443\u0441\u0442\u044B\u043C \u0430\u0434\u0440\u0435\u0441\u043E\u043C \u043C\u043E\u0434\u0435\u043B\u0435\u0439");
     provider.modelsBase = row.modelsBase.trim();
@@ -2092,10 +2059,6 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     }
     const model = provider.model.trim();
     const base = provider.base.trim();
-    if (providerNeedsKey(provider) && !provider.key.trim()) {
-      this.push({ kind: "error", text: "\u0443\u043A\u0430\u0436\u0438 \u043A\u043B\u044E\u0447 \u0432 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430\u0445 \u043F\u043B\u0430\u0433\u0438\u043D\u0430" });
-      return;
-    }
     if (!model || !base) {
       this.push({ kind: "error", text: "\u0443\u043A\u0430\u0436\u0438 \u0430\u0434\u0440\u0435\u0441 API \u0438 \u043C\u043E\u0434\u0435\u043B\u044C" });
       return;
@@ -2915,7 +2878,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
       });
     }).addButton((button) => button.setButtonText("\u0443\u0431\u0440\u0430\u0442\u044C").onClick(() => this.removeProvider()));
     let picked = "";
-    new import_obsidian.Setting(containerEl).setName("\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430").setDesc("\u0410\u0434\u0440\u0435\u0441 \u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u0445 \u0441\u0435\u0440\u0432\u0438\u0441\u043E\u0432 \u043F\u043E\u0434\u0441\u0442\u0430\u0432\u0438\u0442\u0441\u044F \u0441\u0430\u043C. \u0421\u0432\u043E\u0439 \u2014 \u043F\u0443\u0441\u0442\u043E\u0439 \u0430\u0434\u0440\u0435\u0441 \u0438 \u043A\u043B\u044E\u0447. \u041B\u043E\u043A\u0430\u043B\u044C\u043D\u0430\u044F \u2014 \u0430\u0434\u0440\u0435\u0441 \u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u0432 \u0441\u0435\u0442\u0438, \u043C\u043E\u0434\u0435\u043B\u044C \u043D\u0430 iPad \u043D\u0435 \u0437\u0430\u043F\u0443\u0441\u043A\u0430\u0435\u0442\u0441\u044F.").addDropdown((menu) => {
+    new import_obsidian.Setting(containerEl).setName("\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430").setDesc("\u0410\u0434\u0440\u0435\u0441 \u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u0445 \u0441\u0435\u0440\u0432\u0438\u0441\u043E\u0432 \u043F\u043E\u0434\u0441\u0442\u0430\u0432\u0438\u0442\u0441\u044F \u0441\u0430\u043C. \u0421\u0432\u043E\u0439 \u2014 \u043F\u0443\u0441\u0442\u043E\u0439 \u0430\u0434\u0440\u0435\u0441. \u041A\u043B\u044E\u0447 \u043D\u0435 \u043E\u0431\u044F\u0437\u0430\u0442\u0435\u043B\u0435\u043D: \u0431\u0435\u0437 \u043D\u0435\u0433\u043E \u0437\u0430\u043F\u0440\u043E\u0441 \u0443\u0445\u043E\u0434\u0438\u0442 \u0431\u0435\u0437 Authorization. \u041B\u043E\u043A\u0430\u043B\u044C\u043D\u0430\u044F \u2014 \u0430\u0434\u0440\u0435\u0441 \u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u0432 \u0441\u0435\u0442\u0438, \u043C\u043E\u0434\u0435\u043B\u044C \u043D\u0430 iPad \u043D\u0435 \u0437\u0430\u043F\u0443\u0441\u043A\u0430\u0435\u0442\u0441\u044F.").addDropdown((menu) => {
       menu.addOption("", "\u0432\u044B\u0431\u0435\u0440\u0438");
       for (const preset of PROVIDER_PRESETS) menu.addOption(preset.id, preset.name);
       menu.onChange((value) => {
@@ -2960,8 +2923,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
       assignProviderBase(provider, value);
       await this.plugin.saveSettings();
     }));
-    const keySetting = new import_obsidian.Setting(containerEl).setName("\u041A\u043B\u044E\u0447");
-    if (!providerNeedsKey(provider)) keySetting.setDesc("\u043C\u043E\u0436\u043D\u043E \u043E\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u043F\u0443\u0441\u0442\u044B\u043C");
+    const keySetting = new import_obsidian.Setting(containerEl).setName("\u041A\u043B\u044E\u0447").setDesc("\u043C\u043E\u0436\u043D\u043E \u043E\u0441\u0442\u0430\u0432\u0438\u0442\u044C \u043F\u0443\u0441\u0442\u044B\u043C");
     keySetting.addText((text) => {
       text.inputEl.type = "password";
       text.setValue(provider.key).onChange(async (value) => {
@@ -3030,7 +2992,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
   }
   async fillModels(setting, dropdown, provider) {
     if (!providerCanList(provider)) {
-      setting.setDesc(providerNeedsKey(provider) ? "\u0443\u043A\u0430\u0436\u0438 \u0430\u0434\u0440\u0435\u0441 API \u0438 \u043A\u043B\u044E\u0447, \u0437\u0430\u0442\u0435\u043C \u043D\u0430\u0436\u043C\u0438 \xAB\u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB" : "\u0443\u043A\u0430\u0436\u0438 \u0430\u0434\u0440\u0435\u0441 API, \u0437\u0430\u0442\u0435\u043C \u043D\u0430\u0436\u043C\u0438 \xAB\u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB");
+      setting.setDesc("\u0443\u043A\u0430\u0436\u0438 \u0430\u0434\u0440\u0435\u0441 API, \u0437\u0430\u0442\u0435\u043C \u043D\u0430\u0436\u043C\u0438 \xAB\u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C\xBB");
       return;
     }
     try {
