@@ -2809,6 +2809,7 @@ async function fetchPage(web, args) {
 // src/main.ts
 var VIEW = "obsidian-agent";
 var WEB_TIMEOUT_MS = 2e4;
+var LOG_BOTTOM_SLACK_PX = 80;
 var AgentPlugin = class extends import_obsidian.Plugin {
   constructor() {
     super(...arguments);
@@ -2848,7 +2849,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     this.focusPath = view.file.path;
     this.focusFollow = true;
     void this.saveSettings();
-    this.paint();
+    this.paintControls();
   }
   openNotePath() {
     const active = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
@@ -2885,7 +2886,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     this.focusPath = path;
     this.focusFollow = follow;
     await this.saveSettings();
-    this.paint();
+    this.paintControls();
   }
   markdownView() {
     var _a;
@@ -2941,12 +2942,12 @@ var AgentPlugin = class extends import_obsidian.Plugin {
   async openSession(id) {
     if (this.running) {
       new import_obsidian.Notice("\u0441\u043D\u0430\u0447\u0430\u043B\u0430 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u0438 \u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0437\u0430\u043F\u0440\u043E\u0441");
-      this.paint();
+      this.paintControls();
       return;
     }
     if (!this.sessions.some((item) => item.id === id)) {
       new import_obsidian.Notice("\u043D\u0435\u0442 \u0447\u0430\u0442\u0430");
-      this.paint();
+      this.paintControls();
       return;
     }
     this.sessionId = id;
@@ -3002,7 +3003,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     this.running = true;
     this.stop = false;
     const requestId = ++this.requestId;
-    this.paint();
+    this.paintControls();
     const stopped = () => this.stop || requestId !== this.requestId;
     try {
       const result = await compactHistoryWithModel({
@@ -3028,7 +3029,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     } finally {
       this.running = false;
       this.stop = false;
-      this.paint();
+      this.paintControls();
       await this.saveSettings();
     }
   }
@@ -3084,12 +3085,18 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     var _a;
     (_a = this.view) == null ? void 0 : _a.paint();
   }
+  /** Обновляет кнопки, чипы, счётчики и спиннер без пересборки лога. */
+  paintControls() {
+    var _a;
+    (_a = this.view) == null ? void 0 : _a.syncControls();
+  }
   push(line) {
+    var _a;
     const session = this.activeSession();
     if (!session) throw new Error("\u043D\u0435\u0442 \u0447\u0430\u0442\u0430");
     session.lines.push(line);
     if (line.kind === "user") session.title = sessionTitle(session.lines);
-    this.paint();
+    (_a = this.view) == null ? void 0 : _a.appendRenderedLine(line);
   }
   async ask(task, attachments) {
     var _a;
@@ -3119,7 +3126,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     this.stop = false;
     const requestId = ++this.requestId;
     this.running = true;
-    this.paint();
+    this.paintControls();
     const stopped = () => this.stop || requestId !== this.requestId;
     if (this.settings.autoCompact && needsCompaction(session.contextUsed, this.contextLimit(), session.history)) {
       try {
@@ -3140,7 +3147,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
         if (stopped()) {
           this.running = false;
           this.stop = false;
-          this.paint();
+          this.paintControls();
           return;
         }
         const message = err instanceof Error ? err.message : String(err);
@@ -3150,7 +3157,6 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     session.contextUsed = null;
     session.history.push({ role: "user", content: messageContent(prompt, attachments) });
     this.push({ kind: "user", text: userLine(task, attachments.map((item) => item.name)) });
-    this.paint();
     const mode = this.settings.mode;
     const tools = visibleTools(mode, this.settings.web);
     const compacted = compactHistory(session.history.filter((item) => item.role !== "system"), this.settings.historyKeep);
@@ -3170,7 +3176,6 @@ var AgentPlugin = class extends import_obsidian.Plugin {
           batch.length = 0;
           for (const item of next) batch.push(item);
           this.clearDraft();
-          this.paint();
           const turn = await this.post(provider, model, batch, tools, (text2) => {
             if (requestId !== this.requestId) return;
             onDelta == null ? void 0 : onDelta(text2);
@@ -3179,7 +3184,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
           if (requestId !== this.requestId || this.stop) throw new Error("\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E");
           if (turn.usage !== null) session.contextUsed = nextContextUsed(turn.usage);
           if (turn.tool_calls && turn.tool_calls.length > 0) this.clearDraft();
-          this.paint();
+          this.paintControls();
           return turn;
         },
         callTool: async (name, args) => {
@@ -3203,7 +3208,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
       this.running = false;
       this.stop = false;
       this.clearDraft();
-      this.paint();
+      this.paintControls();
       await this.saveSettings();
     }
   }
@@ -3261,6 +3266,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
       this.draftTimer = null;
     }
     this.draft = "";
+    this.paintDraft();
   }
   async callApi(provider, init) {
     const route = httpRoute();
@@ -3543,11 +3549,44 @@ var AgentView = class extends import_obsidian.ItemView {
     this.noteEl = null;
     this.logRender = null;
     this.logPaint = 0;
+    /** Чат, чей лог сейчас отрисован; при несовпадении — полный paint(). */
+    this.logSession = "";
+    /** Сколько строк `session.lines` уже показано в логе. */
+    this.renderedLines = 0;
+    /**
+     * Лог придерживается низа. Обновляется по событиям `scroll` и
+     * программным прижатием (`scrollToLogBottom`): пользовательская отмотка
+     * ставит false, возврат вниз и программный скролл — true. Клампинг
+     * `scrollTop` после программного удаления узлов (черновик, спиннер)
+     * намерение пользователя не меняет: он определяется по факту
+     * (`withClampGuard`) и помечается `clampExpected` до scroll-события
+     * клампинга, с таймером-страховкой на случай потерянного события.
+     * Сам поглощённый клампинг, пригнавший позицию к низу, следование
+     * возобновляет: пользователь физически у низа.
+     */
+    this.tailFollow = true;
+    /** Ожидается scroll-событие от клампинга после программного удаления. */
+    this.clampExpected = false;
+    /** Страховка `clampExpected`: гасит флаг, если scroll-событие не пришло. */
+    this.clampGuardTimer = null;
     /** Узлы черновика потокового ответа: точечно обновляются без полной перерисовки. */
     this.draftHost = null;
     this.draftLine = null;
     /** Длина текста черновика, уже показанная в `draftLine`. */
     this.draftShown = 0;
+    this.onLogScroll = () => {
+      const log = this.logEl;
+      if (!log) return;
+      const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < LOG_BOTTOM_SLACK_PX;
+      if (this.clampExpected) {
+        this.clampExpected = false;
+        if (atBottom) {
+          this.tailFollow = true;
+          return;
+        }
+      }
+      this.tailFollow = atBottom;
+    };
     this.closeMenus = (event) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
@@ -3575,6 +3614,7 @@ var AgentView = class extends import_obsidian.ItemView {
     root.addClass("agent-root");
     this.noteEl = root.createDiv({ cls: "agent-note" });
     this.logEl = root.createDiv({ cls: "agent-log" });
+    this.logEl.addEventListener("scroll", this.onLogScroll);
     const chatRow = root.createDiv({ cls: "agent-chatbar" });
     const chatPicker = chatRow.createDiv({ cls: "agent-chat-picker" });
     this.chatLabel = chatPicker.createSpan({ cls: "agent-chat-label" });
@@ -3691,14 +3731,72 @@ var AgentView = class extends import_obsidian.ItemView {
     this.paint();
   }
   async onClose() {
+    var _a;
     this.clearLogRender();
     this.pending = [];
+    if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
+    this.clampGuardTimer = null;
+    (_a = this.logEl) == null ? void 0 : _a.removeEventListener("scroll", this.onLogScroll);
     document.removeEventListener("pointerdown", this.closeMenus);
     if (this.plugin.view === this) this.plugin.view = null;
   }
+  /**
+   * Выполняет DOM-изменение, которое может уменьшить высоту лога, и помечает
+   * ожидаемый клампинг. Клампинг определяется по факту, а не по видимости
+   * узла: `scrollTop` запоминается ДО изменения (после него любой
+   * layout-forcing read вернёт уже заклампенный offset), новый максимум —
+   * ПОСЛЕ. Если старый `scrollTop` превысил новый максимум
+   * (`scrollHeight - clientHeight`), браузер уведёт позицию вверх и пришлёт
+   * scroll-событие — его нельзя считать возвратом пользователя к низу.
+   */
+  withClampGuard(apply) {
+    const log = this.logEl;
+    if (!log) {
+      apply();
+      return;
+    }
+    const oldTop = log.scrollTop;
+    apply();
+    if (oldTop > log.scrollHeight - log.clientHeight) this.armClampGuard();
+  }
+  /**
+   * Включает `clampExpected` с таймером-страховкой: если браузер по какой-то
+   * причине не пришлёт scroll-событие клампинга (узел перестроился, событие
+   * потерялось), флаг не должен пережить удаление и «съесть» следующий
+   * реальный скролл пользователя к низу, оставив `tailFollow = false`.
+   * Событие клампинга приходит в пределах пары кадров, поэтому rAF не годится
+   * (колбэк rAF выполняется до рассылки scroll-события этого же кадра) —
+   * берём таймер с запасом.
+   */
+  armClampGuard() {
+    this.clampExpected = true;
+    if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
+    this.clampGuardTimer = setTimeout(() => {
+      this.clampGuardTimer = null;
+      this.clampExpected = false;
+    }, 250);
+  }
+  /** Программно прижимает лог к низу и синхронно возобновляет следование. */
+  scrollToLogBottom() {
+    const log = this.logEl;
+    if (!log) return;
+    this.tailFollow = true;
+    this.clampExpected = false;
+    if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
+    this.clampGuardTimer = null;
+    log.scrollTop = log.scrollHeight;
+  }
   paint() {
-    var _a;
+    var _a, _b;
     if (!this.logEl || !this.sendEl) return;
+    this.syncSessionState();
+    this.renderLog();
+    this.syncControls();
+    this.logSession = this.plugin.sessionId;
+    this.renderedLines = (_b = (_a = this.plugin.activeSession()) == null ? void 0 : _a.lines.length) != null ? _b : 0;
+  }
+  /** Состояние, от которого зависят и лог, и контролы: вложения и фокус. */
+  syncSessionState() {
     if (this.pendingSession !== this.plugin.sessionId) {
       this.pending = [];
       this.pendingSession = this.plugin.sessionId;
@@ -3711,6 +3809,46 @@ var AgentView = class extends import_obsidian.ItemView {
         void this.plugin.saveSettings();
       }
     }
+  }
+  /** Полная пересборка лога: строки чата, черновик, спиннер, автоскролл. */
+  renderLog() {
+    const log = this.logEl;
+    if (!log) return;
+    this.clearLogRender();
+    log.empty();
+    const paintId = ++this.logPaint;
+    const pending = [];
+    const session = this.plugin.activeSession();
+    if (session) {
+      for (const line of session.lines) {
+        const rendered = this.appendLine(log, line, paintId);
+        if (rendered) pending.push(rendered);
+      }
+    }
+    this.draftHost = null;
+    this.draftLine = null;
+    this.draftShown = 0;
+    if (this.plugin.draft) {
+      const entry = log.createDiv({ cls: "agent-entry" });
+      this.draftHost = entry;
+      this.draftLine = entry.createDiv({ cls: "agent-line agent-assistant agent-draft", text: this.plugin.draft });
+      this.draftShown = this.plugin.draft.length;
+    }
+    if (this.plugin.running) log.createDiv({ cls: "agent-spin", attr: { "aria-label": "\u0430\u0433\u0435\u043D\u0442 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442" } });
+    this.scrollToLogBottom();
+    if (pending.length > 0) {
+      void Promise.all(pending).then(() => {
+        if (paintId !== this.logPaint || !this.logEl) return;
+        if (!this.tailFollow) return;
+        this.scrollToLogBottom();
+      });
+    }
+  }
+  /** Всё, кроме строк лога: чипы, счётчики, кнопка «отправить/стоп», спиннер. */
+  syncControls() {
+    var _a;
+    if (!this.logEl || !this.sendEl) return;
+    this.syncSessionState();
     this.syncProviderSelect();
     this.syncModelSelect();
     this.syncMode();
@@ -3725,38 +3863,60 @@ var AgentView = class extends import_obsidian.ItemView {
       this.noteEl.hidden = !(session == null ? void 0 : session.imagesOmitted);
       this.noteEl.setText((session == null ? void 0 : session.imagesOmitted) ? "\u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u044D\u0442\u043E\u0433\u043E \u0447\u0430\u0442\u0430 \u043D\u0435 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u044B, \u043C\u043E\u0434\u0435\u043B\u044C \u0438\u0445 \u043D\u0435 \u0432\u0438\u0434\u0438\u0442" : "");
     }
-    this.clearLogRender();
-    this.logEl.empty();
-    const paintId = ++this.logPaint;
-    const pending = [];
-    if (session) {
-      for (const line of session.lines) {
-        const rendered = this.appendLine(this.logEl, line, paintId);
-        if (rendered) pending.push(rendered);
-      }
-    }
-    this.draftHost = null;
-    this.draftLine = null;
-    this.draftShown = 0;
-    if (this.plugin.draft) {
-      const entry = this.logEl.createDiv({ cls: "agent-entry" });
-      this.draftHost = entry;
-      this.draftLine = entry.createDiv({ cls: "agent-line agent-assistant agent-draft", text: this.plugin.draft });
-      this.draftShown = this.plugin.draft.length;
-    }
-    if (this.plugin.running) this.logEl.createDiv({ cls: "agent-spin", attr: { "aria-label": "\u0430\u0433\u0435\u043D\u0442 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442" } });
-    this.logEl.scrollTop = this.logEl.scrollHeight;
-    if (pending.length > 0) {
-      void Promise.all(pending).then(() => {
-        if (paintId !== this.logPaint || !this.logEl) return;
-        this.logEl.scrollTop = this.logEl.scrollHeight;
-      });
-    }
+    this.syncSpinner();
     const sending = this.plugin.running;
     const sendLabel = sending ? "\u0441\u0442\u043E\u043F" : "\u043E\u0442\u043F\u0440\u0430\u0432\u0438\u0442\u044C";
     (0, import_obsidian.setIcon)(this.sendEl, sending ? "square" : "arrow-up");
     this.sendEl.ariaLabel = sendLabel;
     (0, import_obsidian.setTooltip)(this.sendEl, sendLabel);
+  }
+  /** Спиннер стоит в конце лога после черновика; добавляется и убирается точечно. */
+  syncSpinner() {
+    const log = this.logEl;
+    if (!log) return;
+    const spin = log.querySelector(":scope > .agent-spin");
+    if (!this.plugin.running) {
+      if (spin) this.withClampGuard(() => spin.remove());
+      return;
+    }
+    if (spin) {
+      if (spin !== log.lastElementChild) log.appendChild(spin);
+      return;
+    }
+    log.createDiv({ cls: "agent-spin", attr: { "aria-label": "\u0430\u0433\u0435\u043D\u0442 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442" } });
+  }
+  /**
+   * Дописывает одну строку в конец лога без пересборки: старые узлы не
+   * трогаются, поэтому лог не мигает и скролл не прыгает. Если лог не в
+   * синхроне с данными (сменился чат, счётчик строк) — полный paint().
+   */
+  appendRenderedLine(line) {
+    var _a;
+    const log = this.logEl;
+    const session = this.plugin.activeSession();
+    if (!log || !this.sendEl || !session) {
+      this.paint();
+      return;
+    }
+    if (this.logSession !== this.plugin.sessionId || this.renderedLines !== session.lines.length - 1) {
+      this.paint();
+      return;
+    }
+    const anchor = ((_a = this.draftHost) == null ? void 0 : _a.isConnected) ? this.draftHost : log.querySelector(":scope > .agent-spin");
+    const follow = this.tailFollow;
+    const paintId = this.logPaint;
+    const { entry, rendered } = this.createLineEntry(log, line, paintId);
+    if (anchor && entry !== anchor) log.insertBefore(entry, anchor);
+    this.renderedLines += 1;
+    if (follow) this.scrollToLogBottom();
+    if (rendered) {
+      void rendered.then(() => {
+        if (paintId !== this.logPaint || !this.logEl) return;
+        if (!this.tailFollow) return;
+        this.scrollToLogBottom();
+      });
+    }
+    this.syncControls();
   }
   /**
    * Обновляет только узел черновика: полный paint() на каждый чанк
@@ -3764,26 +3924,27 @@ var AgentView = class extends import_obsidian.ItemView {
    * только если пользователь не прокрутил вверх.
    */
   paintDraft() {
-    var _a, _b, _c;
+    var _a, _b;
     const log = this.logEl;
     if (!log) return;
     const text = this.plugin.draft;
     if (!text) {
-      (_a = this.draftHost) == null ? void 0 : _a.remove();
+      const host = this.draftHost;
       this.draftHost = null;
       this.draftLine = null;
       this.draftShown = 0;
+      if (host) this.withClampGuard(() => host.remove());
       return;
     }
-    const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-    if (!((_b = this.draftHost) == null ? void 0 : _b.isConnected) || !((_c = this.draftLine) == null ? void 0 : _c.isConnected)) {
-      const spin = log.lastElementChild;
+    const follow = log.scrollHeight - log.scrollTop - log.clientHeight < LOG_BOTTOM_SLACK_PX;
+    if (!((_a = this.draftHost) == null ? void 0 : _a.isConnected) || !((_b = this.draftLine) == null ? void 0 : _b.isConnected)) {
+      const spin = log.querySelector(":scope > .agent-spin");
       const host = log.createDiv({ cls: "agent-entry" });
       const line = host.createDiv({ cls: "agent-line agent-assistant agent-draft", text });
       this.draftHost = host;
       this.draftLine = line;
       this.draftShown = text.length;
-      if (spin == null ? void 0 : spin.classList.contains("agent-spin")) log.insertBefore(host, spin);
+      if (spin) log.insertBefore(host, spin);
     } else if (text.length >= this.draftShown) {
       const delta = text.slice(this.draftShown);
       if (delta) {
@@ -3791,10 +3952,11 @@ var AgentView = class extends import_obsidian.ItemView {
         this.draftShown = text.length;
       }
     } else {
-      this.draftLine.setText(text);
+      const line = this.draftLine;
+      this.withClampGuard(() => line.setText(text));
       this.draftShown = text.length;
     }
-    if (follow) log.scrollTop = log.scrollHeight;
+    if (follow) this.scrollToLogBottom();
   }
   clearLogRender() {
     if (!this.logRender) return;
@@ -3802,16 +3964,20 @@ var AgentView = class extends import_obsidian.ItemView {
     this.logRender = null;
   }
   appendLine(parent, line, paintId) {
+    return this.createLineEntry(parent, line, paintId).rendered;
+  }
+  /** Создаёт `.agent-entry` строки; асинхронный Markdown-рендер возвращается отдельным обещанием. */
+  createLineEntry(parent, line, paintId) {
     const entry = parent.createDiv({ cls: "agent-entry" });
     if (line.kind === "assistant" && line.text) {
       const body = entry.createDiv({ cls: "agent-line agent-assistant markdown-rendered" });
       const rendered = this.renderAssistant(body, line.text, paintId);
       this.appendCopy(entry, line.text);
-      return rendered;
+      return { entry, rendered };
     }
     entry.createDiv({ cls: "agent-line agent-" + line.kind, text: line.text });
     if (line.kind === "user" && line.text) this.appendCopy(entry, line.text);
-    return null;
+    return { entry, rendered: null };
   }
   appendCopy(entry, text) {
     const actions = entry.createDiv({ cls: "agent-actions" });
@@ -3993,7 +4159,7 @@ var AgentView = class extends import_obsidian.ItemView {
     const select = this.chatEl;
     if (!select) return;
     const sessions = this.plugin.sessions;
-    const signature = sessions.map((item) => item.id + "\0" + item.title + "\0" + item.lines.length).join("\n");
+    const signature = sessions.map((item) => item.id + "\0" + item.title).join("\n");
     if (this.chatSignature !== signature) {
       while (select.options.length > 0) select.remove(0);
       const known = sessions.some((item) => item.id === this.plugin.sessionId);
@@ -4068,7 +4234,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
       menu.setValue((_a = active == null ? void 0 : active.id) != null ? _a : "").onChange(async (value) => {
         this.plugin.settings.activeId = value;
         await this.plugin.saveSettings();
-        this.plugin.paint();
+        this.plugin.paintControls();
         this.display();
       });
     }).addButton((button) => button.setButtonText("\u0443\u0431\u0440\u0430\u0442\u044C").onClick(() => this.removeProvider()));
@@ -4112,12 +4278,12 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
     new import_obsidian.Setting(containerEl).setName("\u041F\u043E\u0438\u0441\u043A \u0432 \u0441\u0435\u0442\u0438").setDesc("\u0434\u0430\u0451\u0442 \u0430\u0433\u0435\u043D\u0442\u0443 web_search \u0438 fetch_url \u0431\u0435\u0437 \u043A\u043B\u044E\u0447\u0430").addToggle((toggle) => toggle.setValue(this.plugin.settings.web).onChange(async (value) => {
       this.plugin.settings.web = value;
       await this.plugin.saveSettings();
-      this.plugin.paint();
+      this.plugin.paintControls();
     }));
     new import_obsidian.Setting(containerEl).setName("\u0421\u0436\u0438\u043C\u0430\u0442\u044C \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442").setDesc("\u043F\u0440\u0438 \u0437\u0430\u043F\u043E\u043B\u043D\u0435\u043D\u0438\u0438 \u043E\u043A\u043D\u0430 \u043C\u043E\u0434\u0435\u043B\u0438 \u043D\u0430 80% \u0441\u0442\u0430\u0440\u044B\u0435 \u0445\u043E\u0434\u044B \u0441\u0436\u0438\u043C\u0430\u044E\u0442\u0441\u044F \u0432 \u043A\u043E\u043D\u0441\u043F\u0435\u043A\u0442 \u043F\u0435\u0440\u0435\u0434 \u043D\u043E\u0432\u044B\u043C \u0437\u0430\u043F\u0440\u043E\u0441\u043E\u043C").addToggle((toggle) => toggle.setValue(this.plugin.settings.autoCompact).onChange(async (value) => {
       this.plugin.settings.autoCompact = value;
       await this.plugin.saveSettings();
-      this.plugin.paint();
+      this.plugin.paintControls();
     }));
   }
   providerFields(containerEl, provider) {
@@ -4125,7 +4291,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
     new import_obsidian.Setting(containerEl).setName("\u0418\u043C\u044F").addText((text) => text.setValue(provider.name).onChange(async (value) => {
       provider.name = value.trim();
       await this.plugin.saveSettings();
-      this.plugin.paint();
+      this.plugin.paintControls();
     }));
     const preset = provider.preset ? presetById(provider.preset) : void 0;
     new import_obsidian.Setting(containerEl).setName("\u0410\u0434\u0440\u0435\u0441 API").setDesc((_a = preset == null ? void 0 : preset.hint) != null ? _a : "OpenAI-\u0441\u043E\u0432\u043C\u0435\u0441\u0442\u0438\u043C\u044B\u0439 \u0430\u0434\u0440\u0435\u0441, \u0431\u0435\u0437 /chat/completions").addText((text) => text.setPlaceholder((preset == null ? void 0 : preset.id) === "local" ? "http://192.168.1.10:11434/v1" : "https://api.openai.com/v1").setValue(provider.base).onChange(async (value) => {
@@ -4150,7 +4316,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
         if (!value.trim()) return;
         provider.model = value.trim();
         await this.plugin.saveSettings();
-        this.plugin.paint();
+        this.plugin.paintControls();
       });
     });
     modelSetting.addButton((button) => button.setButtonText("\u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C").onClick(() => {
@@ -4178,7 +4344,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
       if (raw === "") {
         delete provider.temperature;
         await this.plugin.saveSettings();
-        this.plugin.paint();
+        this.plugin.paintControls();
         return;
       }
       const temperature = Number(raw);
@@ -4188,7 +4354,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
       }
       provider.temperature = temperature;
       await this.plugin.saveSettings();
-      this.plugin.paint();
+      this.plugin.paintControls();
     }));
     new import_obsidian.Setting(containerEl).setName("\u041B\u0438\u043C\u0438\u0442 \u0442\u043E\u043A\u0435\u043D\u043E\u0432 \u043E\u0442\u0432\u0435\u0442\u0430").setDesc("\u0426\u0435\u043B\u043E\u0435 \u043E\u0442 1 \u0434\u043E 1000000. \u041F\u0443\u0441\u0442\u043E \u2014 \u0431\u0435\u0437 \u043F\u043E\u043B\u044F max_tokens.").addText((text) => text.setPlaceholder("\u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 4096").setValue(provider.maxTokens === void 0 ? "" : String(provider.maxTokens)).onChange(async (value) => {
       const raw = value.trim();
@@ -4215,7 +4381,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
         if (!value) delete provider.reasoningEffort;
         else if (value === "low" || value === "medium" || value === "high") provider.reasoningEffort = value;
         await this.plugin.saveSettings();
-        this.plugin.paint();
+        this.plugin.paintControls();
       });
     });
   }
@@ -4229,7 +4395,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
     this.plugin.settings.providers.push(provider);
     this.plugin.settings.activeId = provider.id;
     await this.plugin.saveSettings();
-    this.plugin.paint();
+    this.plugin.paintControls();
     this.display();
   }
   async removeProvider() {
@@ -4241,7 +4407,7 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
     this.plugin.settings.providers = this.plugin.settings.providers.filter((item) => item.id !== current.id);
     this.plugin.settings.activeId = "";
     await this.plugin.saveSettings();
-    this.plugin.paint();
+    this.plugin.paintControls();
     this.display();
   }
   async fillModels(setting, dropdown, provider) {

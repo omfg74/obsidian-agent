@@ -16,6 +16,9 @@ const VIEW = "obsidian-agent";
 
 const WEB_TIMEOUT_MS = 20_000;
 
+/** Запас до низа лога, в пределах которого считаем, что пользователь у низа. */
+const LOG_BOTTOM_SLACK_PX = 80;
+
 export default class AgentPlugin extends Plugin {
   settings: AgentSettings = freshSettings();
   sessions: Session[] = [];
@@ -54,7 +57,7 @@ export default class AgentPlugin extends Plugin {
     this.focusPath = view.file.path;
     this.focusFollow = true;
     void this.saveSettings();
-    this.paint();
+    this.paintControls();
   }
 
   openNotePath(): string {
@@ -93,7 +96,7 @@ export default class AgentPlugin extends Plugin {
     this.focusPath = path;
     this.focusFollow = follow;
     await this.saveSettings();
-    this.paint();
+    this.paintControls();
   }
 
   private markdownView(): MarkdownView | null {
@@ -152,12 +155,13 @@ export default class AgentPlugin extends Plugin {
   async openSession(id: string) {
     if (this.running) {
       new Notice("сначала останови текущий запрос");
-      this.paint();
+      // Лог не менялся: пересборка во время стрима вернула бы тряску.
+      this.paintControls();
       return;
     }
     if (!this.sessions.some((item) => item.id === id)) {
       new Notice("нет чата");
-      this.paint();
+      this.paintControls();
       return;
     }
     this.sessionId = id;
@@ -217,7 +221,7 @@ export default class AgentPlugin extends Plugin {
     this.running = true;
     this.stop = false;
     const requestId = ++this.requestId;
-    this.paint();
+    this.paintControls();
     const stopped = () => this.stop || requestId !== this.requestId;
     try {
       const result = await compactHistoryWithModel({
@@ -244,7 +248,7 @@ export default class AgentPlugin extends Plugin {
     } finally {
       this.running = false;
       this.stop = false;
-      this.paint();
+      this.paintControls();
       await this.saveSettings();
     }
   }
@@ -307,12 +311,19 @@ export default class AgentPlugin extends Plugin {
     this.view?.paint();
   }
 
+  /** Обновляет кнопки, чипы, счётчики и спиннер без пересборки лога. */
+  paintControls() {
+    this.view?.syncControls();
+  }
+
   push(line: ChatLine) {
     const session = this.activeSession();
     if (!session) throw new Error("нет чата");
     session.lines.push(line);
     if (line.kind === "user") session.title = sessionTitle(session.lines);
-    this.paint();
+    // Строка дописывается в лог точечно; полного paint() достаточно при
+    // открытии вида — он перерисует все строки.
+    this.view?.appendRenderedLine(line);
   }
 
   async ask(task: string, attachments: Attachment[]) {
@@ -344,7 +355,7 @@ export default class AgentPlugin extends Plugin {
     this.stop = false;
     const requestId = ++this.requestId;
     this.running = true;
-    this.paint();
+    this.paintControls();
     // Автосжатие до добавления нового хода: новый вопрос не попадает
     // ни в конспект, ни в сворачиваемую часть.
     const stopped = () => this.stop || requestId !== this.requestId;
@@ -370,7 +381,7 @@ export default class AgentPlugin extends Plugin {
           // Пользователь нажал стоп: выходим, не отправляя запрос.
           this.running = false;
           this.stop = false;
-          this.paint();
+          this.paintControls();
           return;
         }
         const message = err instanceof Error ? err.message : String(err);
@@ -383,7 +394,6 @@ export default class AgentPlugin extends Plugin {
     session.contextUsed = null;
     session.history.push({ role: "user", content: messageContent(prompt, attachments) });
     this.push({ kind: "user", text: userLine(task, attachments.map((item) => item.name)) });
-    this.paint();
     const mode = this.settings.mode;
     const tools = visibleTools(mode, this.settings.web);
     const compacted = compactHistory(session.history.filter((item) => item.role !== "system"), this.settings.historyKeep);
@@ -408,7 +418,6 @@ export default class AgentPlugin extends Plugin {
           batch.length = 0;
           for (const item of next) batch.push(item);
           this.clearDraft();
-          this.paint();
           const turn = await this.post(provider, model, batch, tools, (text) => {
             // Поздние дельты от уже отменённого запроса в черновик нового не пишем.
             if (requestId !== this.requestId) return;
@@ -420,7 +429,7 @@ export default class AgentPlugin extends Plugin {
           // Текст-преамбула перед вызовом инструмента в UI отдельной
           // строкой не показывается: черновик сбрасываем.
           if (turn.tool_calls && turn.tool_calls.length > 0) this.clearDraft();
-          this.paint();
+          this.paintControls();
           return turn;
         },
         callTool: async (name, args) => {
@@ -452,7 +461,7 @@ export default class AgentPlugin extends Plugin {
       this.stop = false;
       // Черновик не остаётся на экране: полный текст уже лежит в истории.
       this.clearDraft();
-      this.paint();
+      this.paintControls();
       await this.saveSettings();
     }
   }
@@ -519,6 +528,9 @@ export default class AgentPlugin extends Plugin {
       this.draftTimer = null;
     }
     this.draft = "";
+    // Узел черновика убираем сразу: paintDraft при пустом тексте удаляет
+    // его, а assistant-строка или ошибка уже дописаны перед ним.
+    this.paintDraft();
   }
 
   private async callApi(provider: Provider, init: HttpInit): Promise<{ status: number; text: string }> {
@@ -819,6 +831,26 @@ class AgentView extends ItemView {
   noteEl: HTMLElement | null = null;
   logRender: Component | null = null;
   logPaint = 0;
+  /** Чат, чей лог сейчас отрисован; при несовпадении — полный paint(). */
+  logSession = "";
+  /** Сколько строк `session.lines` уже показано в логе. */
+  renderedLines = 0;
+  /**
+   * Лог придерживается низа. Обновляется по событиям `scroll` и
+   * программным прижатием (`scrollToLogBottom`): пользовательская отмотка
+   * ставит false, возврат вниз и программный скролл — true. Клампинг
+   * `scrollTop` после программного удаления узлов (черновик, спиннер)
+   * намерение пользователя не меняет: он определяется по факту
+   * (`withClampGuard`) и помечается `clampExpected` до scroll-события
+   * клампинга, с таймером-страховкой на случай потерянного события.
+   * Сам поглощённый клампинг, пригнавший позицию к низу, следование
+   * возобновляет: пользователь физически у низа.
+   */
+  private tailFollow = true;
+  /** Ожидается scroll-событие от клампинга после программного удаления. */
+  private clampExpected = false;
+  /** Страховка `clampExpected`: гасит флаг, если scroll-событие не пришло. */
+  private clampGuardTimer: ReturnType<typeof setTimeout> | null = null;
   /** Узлы черновика потокового ответа: точечно обновляются без полной перерисовки. */
   draftHost: HTMLElement | null = null;
   draftLine: HTMLElement | null = null;
@@ -849,6 +881,7 @@ class AgentView extends ItemView {
     root.addClass("agent-root");
     this.noteEl = root.createDiv({ cls: "agent-note" });
     this.logEl = root.createDiv({ cls: "agent-log" });
+    this.logEl.addEventListener("scroll", this.onLogScroll);
     const chatRow = root.createDiv({ cls: "agent-chatbar" });
     const chatPicker = chatRow.createDiv({ cls: "agent-chat-picker" });
     this.chatLabel = chatPicker.createSpan({ cls: "agent-chat-label" });
@@ -966,8 +999,81 @@ class AgentView extends ItemView {
   async onClose() {
     this.clearLogRender();
     this.pending = [];
+    if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
+    this.clampGuardTimer = null;
+    this.logEl?.removeEventListener("scroll", this.onLogScroll);
     document.removeEventListener("pointerdown", this.closeMenus);
     if (this.plugin.view === this) this.plugin.view = null;
+  }
+
+  private readonly onLogScroll = () => {
+    const log = this.logEl;
+    if (!log) return;
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < LOG_BOTTOM_SLACK_PX;
+    if (this.clampExpected) {
+      // Первый scroll после программного удаления: клампинг, а не
+      // пользователь. Если позиция не у низа — событие от пользователя,
+      // считаем по геометрии. Поглощённый клампинг с позицией у низа —
+      // пользователь физически у низа: следование возобновляется, как
+      // при ручном возврате вниз.
+      this.clampExpected = false;
+      if (atBottom) {
+        this.tailFollow = true;
+        return;
+      }
+    }
+    this.tailFollow = atBottom;
+  };
+
+  /**
+   * Выполняет DOM-изменение, которое может уменьшить высоту лога, и помечает
+   * ожидаемый клампинг. Клампинг определяется по факту, а не по видимости
+   * узла: `scrollTop` запоминается ДО изменения (после него любой
+   * layout-forcing read вернёт уже заклампенный offset), новый максимум —
+   * ПОСЛЕ. Если старый `scrollTop` превысил новый максимум
+   * (`scrollHeight - clientHeight`), браузер уведёт позицию вверх и пришлёт
+   * scroll-событие — его нельзя считать возвратом пользователя к низу.
+   */
+  private withClampGuard(apply: () => void) {
+    const log = this.logEl;
+    if (!log) {
+      apply();
+      return;
+    }
+    const oldTop = log.scrollTop;
+    apply();
+    if (oldTop > log.scrollHeight - log.clientHeight) this.armClampGuard();
+  }
+
+  /**
+   * Включает `clampExpected` с таймером-страховкой: если браузер по какой-то
+   * причине не пришлёт scroll-событие клампинга (узел перестроился, событие
+   * потерялось), флаг не должен пережить удаление и «съесть» следующий
+   * реальный скролл пользователя к низу, оставив `tailFollow = false`.
+   * Событие клампинга приходит в пределах пары кадров, поэтому rAF не годится
+   * (колбэк rAF выполняется до рассылки scroll-события этого же кадра) —
+   * берём таймер с запасом.
+   */
+  private armClampGuard() {
+    this.clampExpected = true;
+    if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
+    this.clampGuardTimer = setTimeout(() => {
+      this.clampGuardTimer = null;
+      this.clampExpected = false;
+    }, 250);
+  }
+
+  /** Программно прижимает лог к низу и синхронно возобновляет следование. */
+  private scrollToLogBottom() {
+    const log = this.logEl;
+    if (!log) return;
+    // Синхронно: событие scroll может не прийти (контент ниже вьюпорта)
+    // или опоздать к отложенному доскроллу (микрозадачи раньше событий).
+    this.tailFollow = true;
+    this.clampExpected = false;
+    if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
+    this.clampGuardTimer = null;
+    log.scrollTop = log.scrollHeight;
   }
 
   private readonly closeMenus = (event: PointerEvent) => {
@@ -982,6 +1088,17 @@ class AgentView extends ItemView {
 
   paint() {
     if (!this.logEl || !this.sendEl) return;
+    // Фокус обновляется до построения лога: renderAssistant рендерит
+    // Markdown относительно plugin.focusPath.
+    this.syncSessionState();
+    this.renderLog();
+    this.syncControls();
+    this.logSession = this.plugin.sessionId;
+    this.renderedLines = this.plugin.activeSession()?.lines.length ?? 0;
+  }
+
+  /** Состояние, от которого зависят и лог, и контролы: вложения и фокус. */
+  private syncSessionState() {
     if (this.pendingSession !== this.plugin.sessionId) {
       this.pending = [];
       this.pendingSession = this.plugin.sessionId;
@@ -994,6 +1111,53 @@ class AgentView extends ItemView {
         void this.plugin.saveSettings();
       }
     }
+  }
+
+  /** Полная пересборка лога: строки чата, черновик, спиннер, автоскролл. */
+  private renderLog() {
+    const log = this.logEl;
+    if (!log) return;
+    this.clearLogRender();
+    log.empty();
+    const paintId = ++this.logPaint;
+    const pending: Promise<void>[] = [];
+    const session = this.plugin.activeSession();
+    if (session) {
+      for (const line of session.lines) {
+        const rendered = this.appendLine(log, line, paintId);
+        if (rendered) pending.push(rendered);
+      }
+    }
+    // Черновик потокового ответа: простой текст без Markdown, чтобы не
+    // перерисовывать разметку на каждый чанк. Узлы запоминаем для
+    // точечного обновления в paintDraft().
+    this.draftHost = null;
+    this.draftLine = null;
+    this.draftShown = 0;
+    if (this.plugin.draft) {
+      const entry = log.createDiv({ cls: "agent-entry" });
+      this.draftHost = entry;
+      this.draftLine = entry.createDiv({ cls: "agent-line agent-assistant agent-draft", text: this.plugin.draft });
+      this.draftShown = this.plugin.draft.length;
+    }
+    // Спиннер до расчёта скролла: иначе его высота не попадёт в scrollHeight.
+    if (this.plugin.running) log.createDiv({ cls: "agent-spin", attr: { "aria-label": "агент работает" } });
+    this.scrollToLogBottom();
+    if (pending.length > 0) {
+      void Promise.all(pending).then(() => {
+        if (paintId !== this.logPaint || !this.logEl) return;
+        // Доскролл гаснет, если пользователь отмотал вверх, пока
+        // исторические строки рендерились.
+        if (!this.tailFollow) return;
+        this.scrollToLogBottom();
+      });
+    }
+  }
+
+  /** Всё, кроме строк лога: чипы, счётчики, кнопка «отправить/стоп», спиннер. */
+  syncControls() {
+    if (!this.logEl || !this.sendEl) return;
+    this.syncSessionState();
     this.syncProviderSelect();
     this.syncModelSelect();
     this.syncMode();
@@ -1008,41 +1172,69 @@ class AgentView extends ItemView {
       this.noteEl.hidden = !session?.imagesOmitted;
       this.noteEl.setText(session?.imagesOmitted ? "картинки этого чата не сохранены, модель их не видит" : "");
     }
-    this.clearLogRender();
-    this.logEl.empty();
-    const paintId = ++this.logPaint;
-    const pending: Promise<void>[] = [];
-    if (session) {
-      for (const line of session.lines) {
-        const rendered = this.appendLine(this.logEl, line, paintId);
-        if (rendered) pending.push(rendered);
-      }
-    }
-    // Черновик потокового ответа: простой текст без Markdown, чтобы не
-    // перерисовывать разметку на каждый чанк. Узлы запоминаем для
-    // точечного обновления в paintDraft().
-    this.draftHost = null;
-    this.draftLine = null;
-    this.draftShown = 0;
-    if (this.plugin.draft) {
-      const entry = this.logEl.createDiv({ cls: "agent-entry" });
-      this.draftHost = entry;
-      this.draftLine = entry.createDiv({ cls: "agent-line agent-assistant agent-draft", text: this.plugin.draft });
-      this.draftShown = this.plugin.draft.length;
-    }
-    if (this.plugin.running) this.logEl.createDiv({ cls: "agent-spin", attr: { "aria-label": "агент работает" } });
-    this.logEl.scrollTop = this.logEl.scrollHeight;
-    if (pending.length > 0) {
-      void Promise.all(pending).then(() => {
-        if (paintId !== this.logPaint || !this.logEl) return;
-        this.logEl.scrollTop = this.logEl.scrollHeight;
-      });
-    }
+    this.syncSpinner();
     const sending = this.plugin.running;
     const sendLabel = sending ? "стоп" : "отправить";
     setIcon(this.sendEl, sending ? "square" : "arrow-up");
     this.sendEl.ariaLabel = sendLabel;
     setTooltip(this.sendEl, sendLabel);
+  }
+
+  /** Спиннер стоит в конце лога после черновика; добавляется и убирается точечно. */
+  private syncSpinner() {
+    const log = this.logEl;
+    if (!log) return;
+    const spin = log.querySelector<HTMLElement>(":scope > .agent-spin");
+    if (!this.plugin.running) {
+      if (spin) this.withClampGuard(() => spin.remove());
+      return;
+    }
+    if (spin) {
+      // Подстраховка от сломанного инварианта: спиннер всегда в конце лога.
+      if (spin !== log.lastElementChild) log.appendChild(spin);
+      return;
+    }
+    log.createDiv({ cls: "agent-spin", attr: { "aria-label": "агент работает" } });
+  }
+
+  /**
+   * Дописывает одну строку в конец лога без пересборки: старые узлы не
+   * трогаются, поэтому лог не мигает и скролл не прыгает. Если лог не в
+   * синхроне с данными (сменился чат, счётчик строк) — полный paint().
+   */
+  appendRenderedLine(line: ChatLine) {
+    const log = this.logEl;
+    const session = this.plugin.activeSession();
+    if (!log || !this.sendEl || !session) {
+      this.paint();
+      return;
+    }
+    if (this.logSession !== this.plugin.sessionId || this.renderedLines !== session.lines.length - 1) {
+      this.paint();
+      return;
+    }
+    // Хвост лога: новая строка встаёт перед черновиком, иначе перед спиннером.
+    const anchor = this.draftHost?.isConnected
+      ? this.draftHost
+      : log.querySelector<HTMLElement>(":scope > .agent-spin");
+    // «Была внизу» — флаг по событиям scroll, а не снимок scrollTop:
+    // клампинг при уменьшении высоты лога (удаление черновика/спиннера)
+    // иначе выглядел бы как отмотка пользователя.
+    const follow = this.tailFollow;
+    const paintId = this.logPaint;
+    const { entry, rendered } = this.createLineEntry(log, line, paintId);
+    if (anchor && entry !== anchor) log.insertBefore(entry, anchor);
+    this.renderedLines += 1;
+    if (follow) this.scrollToLogBottom();
+    if (rendered) {
+      void rendered.then(() => {
+        if (paintId !== this.logPaint || !this.logEl) return;
+        // Пользователь отмотал вверх, пока строка рендерилась, — не тянем вниз.
+        if (!this.tailFollow) return;
+        this.scrollToLogBottom();
+      });
+    }
+    this.syncControls();
   }
 
   /**
@@ -1055,25 +1247,26 @@ class AgentView extends ItemView {
     if (!log) return;
     const text = this.plugin.draft;
     if (!text) {
-      this.draftHost?.remove();
+      const host = this.draftHost;
       this.draftHost = null;
       this.draftLine = null;
       this.draftShown = 0;
+      if (host) this.withClampGuard(() => host.remove());
       return;
     }
     // «Был внизу» запоминаем до обновления текста: крупный чанк иначе
     // вытолкнул бы лог больше чем на порог, и следование бы отключилось.
-    const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    const follow = log.scrollHeight - log.scrollTop - log.clientHeight < LOG_BOTTOM_SLACK_PX;
     if (!this.draftHost?.isConnected || !this.draftLine?.isConnected) {
-      // Черновик стоит после строк чата, перед спиннером: спиннер ищем до
-      // вставки, иначе им станет только что добавленный хост.
-      const spin = log.lastElementChild;
+      // Спиннер ищем запросом, как в syncSpinner/appendRenderedLine, до
+      // вставки: позиция не зависит от того, последний ли он ребёнок.
+      const spin = log.querySelector<HTMLElement>(":scope > .agent-spin");
       const host = log.createDiv({ cls: "agent-entry" });
       const line = host.createDiv({ cls: "agent-line agent-assistant agent-draft", text });
       this.draftHost = host;
       this.draftLine = line;
       this.draftShown = text.length;
-      if (spin?.classList.contains("agent-spin")) log.insertBefore(host, spin);
+      if (spin) log.insertBefore(host, spin);
     } else if (text.length >= this.draftShown) {
       // Черновик только растёт: дописываем новую часть, не переписывая весь.
       const delta = text.slice(this.draftShown);
@@ -1082,10 +1275,14 @@ class AgentView extends ItemView {
         this.draftShown = text.length;
       }
     } else {
-      this.draftLine.setText(text);
+      // Полная перезапись может уменьшить высоту черновика: клампинг
+      // определяется по факту — scrollTop запоминается до перезаписи,
+      // новый максимум читается после неё.
+      const line = this.draftLine;
+      this.withClampGuard(() => line.setText(text));
       this.draftShown = text.length;
     }
-    if (follow) log.scrollTop = log.scrollHeight;
+    if (follow) this.scrollToLogBottom();
   }
 
   private clearLogRender() {
@@ -1095,16 +1292,21 @@ class AgentView extends ItemView {
   }
 
   private appendLine(parent: HTMLElement, line: ChatLine, paintId: number): Promise<void> | null {
+    return this.createLineEntry(parent, line, paintId).rendered;
+  }
+
+  /** Создаёт `.agent-entry` строки; асинхронный Markdown-рендер возвращается отдельным обещанием. */
+  private createLineEntry(parent: HTMLElement, line: ChatLine, paintId: number): { entry: HTMLElement; rendered: Promise<void> | null } {
     const entry = parent.createDiv({ cls: "agent-entry" });
     if (line.kind === "assistant" && line.text) {
       const body = entry.createDiv({ cls: "agent-line agent-assistant markdown-rendered" });
       const rendered = this.renderAssistant(body, line.text, paintId);
       this.appendCopy(entry, line.text);
-      return rendered;
+      return { entry, rendered };
     }
     entry.createDiv({ cls: "agent-line agent-" + line.kind, text: line.text });
     if (line.kind === "user" && line.text) this.appendCopy(entry, line.text);
-    return null;
+    return { entry, rendered: null };
   }
 
   private appendCopy(entry: HTMLElement, text: string) {
@@ -1302,7 +1504,10 @@ class AgentView extends ItemView {
     const select = this.chatEl;
     if (!select) return;
     const sessions = this.plugin.sessions;
-    const signature = sessions.map((item) => item.id + "\0" + item.title + "\0" + item.lines.length).join("\n");
+    // Без lines.length: она меняется на каждой строке агента и заставляла бы
+    // перестраивать опции на каждый push. Видимый текст опции зависит только
+    // от title («чат», пока нет user-строки), а он меняется вместе с title.
+    const signature = sessions.map((item) => item.id + "\0" + item.title).join("\n");
     if (this.chatSignature !== signature) {
       while (select.options.length > 0) select.remove(0);
       const known = sessions.some((item) => item.id === this.plugin.sessionId);
@@ -1386,7 +1591,7 @@ class AgentSettingTab extends PluginSettingTab {
         menu.setValue(active?.id ?? "").onChange(async (value) => {
           this.plugin.settings.activeId = value;
           await this.plugin.saveSettings();
-          this.plugin.paint();
+          this.plugin.paintControls();
           this.display();
         });
       })
@@ -1445,7 +1650,7 @@ class AgentSettingTab extends PluginSettingTab {
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.web).onChange(async (value) => {
         this.plugin.settings.web = value;
         await this.plugin.saveSettings();
-        this.plugin.paint();
+        this.plugin.paintControls();
       }));
     new Setting(containerEl)
       .setName("Сжимать контекст")
@@ -1453,7 +1658,7 @@ class AgentSettingTab extends PluginSettingTab {
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.autoCompact).onChange(async (value) => {
         this.plugin.settings.autoCompact = value;
         await this.plugin.saveSettings();
-        this.plugin.paint();
+        this.plugin.paintControls();
       }));
   }
 
@@ -1463,7 +1668,7 @@ class AgentSettingTab extends PluginSettingTab {
       .addText((text) => text.setValue(provider.name).onChange(async (value) => {
         provider.name = value.trim();
         await this.plugin.saveSettings();
-        this.plugin.paint();
+        this.plugin.paintControls();
       }));
     const preset = provider.preset ? presetById(provider.preset) : undefined;
     new Setting(containerEl)
@@ -1491,7 +1696,7 @@ class AgentSettingTab extends PluginSettingTab {
         if (!value.trim()) return;
         provider.model = value.trim();
         await this.plugin.saveSettings();
-        this.plugin.paint();
+        this.plugin.paintControls();
       });
     });
     modelSetting.addButton((button) => button.setButtonText("обновить").onClick(() => {
@@ -1527,7 +1732,7 @@ class AgentSettingTab extends PluginSettingTab {
         if (raw === "") {
           delete provider.temperature;
           await this.plugin.saveSettings();
-          this.plugin.paint();
+          this.plugin.paintControls();
           return;
         }
         const temperature = Number(raw);
@@ -1537,7 +1742,7 @@ class AgentSettingTab extends PluginSettingTab {
         }
         provider.temperature = temperature;
         await this.plugin.saveSettings();
-        this.plugin.paint();
+        this.plugin.paintControls();
       }));
     new Setting(containerEl)
       .setName("Лимит токенов ответа")
@@ -1569,7 +1774,7 @@ class AgentSettingTab extends PluginSettingTab {
           if (!value) delete provider.reasoningEffort;
           else if (value === "low" || value === "medium" || value === "high") provider.reasoningEffort = value;
           await this.plugin.saveSettings();
-          this.plugin.paint();
+          this.plugin.paintControls();
         });
       });
   }
@@ -1584,7 +1789,7 @@ class AgentSettingTab extends PluginSettingTab {
     this.plugin.settings.providers.push(provider);
     this.plugin.settings.activeId = provider.id;
     await this.plugin.saveSettings();
-    this.plugin.paint();
+    this.plugin.paintControls();
     this.display();
   }
 
@@ -1597,7 +1802,7 @@ class AgentSettingTab extends PluginSettingTab {
     this.plugin.settings.providers = this.plugin.settings.providers.filter((item) => item.id !== current.id);
     this.plugin.settings.activeId = "";
     await this.plugin.saveSettings();
-    this.plugin.paint();
+    this.plugin.paintControls();
     this.display();
   }
 
