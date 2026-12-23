@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatMessage } from "./agent.ts";
-import { contextLabel, newSession, nextContextUsed, sessionTitle, sessionsFromSaved, stripImages } from "./chats.ts";
+import { CONTEXT_USED_VERSION, contextLabel, newSession, nextContextUsed, sessionForSave, sessionTitle, sessionsFromSaved, stripImages, type Session } from "./chats.ts";
 
 test("новый чат начинается с пустого конспекта", () => {
   assert.equal(newSession().summary, "");
@@ -62,12 +62,80 @@ test("битый чат не превращается в пустой", () => {
 test("сохранённый размер контекста читается, битый не обнуляется", () => {
   const saved = sessionsFromSaved({
     sessionId: "a",
+    contextUsedVersion: CONTEXT_USED_VERSION,
     sessions: [{ id: "a", title: "лекция", lines: [], history: [], imagesOmitted: false, contextUsed: 1200 }],
   });
   assert.equal(saved?.sessions[0].contextUsed, 1200);
   assert.throws(() => sessionsFromSaved({
+    contextUsedVersion: CONTEXT_USED_VERSION,
     sessions: [{ id: "a", title: "лекция", lines: [], history: [], imagesOmitted: false, contextUsed: "1200" }],
   }), /чат повреждён/);
+});
+
+test("старый data.json без метки читает contextUsed как null", () => {
+  // Значение могло накопиться старым алгоритмом: оно не описывает контекст.
+  const saved = sessionsFromSaved({
+    sessions: [{ id: "a", title: "лекция", lines: [], history: [], imagesOmitted: false, contextUsed: 200000 }],
+  });
+  assert.equal(saved?.sessions[0].contextUsed, null);
+  // Битое значение без метки тоже не ошибка: доверять ему нельзя в любом случае.
+  const broken = sessionsFromSaved({
+    sessions: [{ id: "a", title: "лекция", lines: [], history: [], imagesOmitted: false, contextUsed: "мусор" }],
+  });
+  assert.equal(broken?.sessions[0].contextUsed, null);
+});
+
+test("счётчик обнуляется в копии без картинок и с отброшенными ходами", () => {
+  const base: Session = { ...newSession(), contextUsed: 5000 };
+  // Картинки убраны при сохранении: снимок считает их, сохранённая история — нет.
+  const withImage: Session = {
+    ...base,
+    history: [{
+      role: "user",
+      content: [
+        { type: "text", text: "кадр" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,aaaa" } },
+      ],
+    }],
+  };
+  const storedImage = sessionForSave(withImage);
+  assert.equal(storedImage.contextUsed, null);
+  assert.equal(storedImage.imagesOmitted, true);
+  // История в памяти не меняется.
+  assert.equal(withImage.contextUsed, 5000);
+  assert.equal(Array.isArray(withImage.history[0].content), true);
+  // Ходы отброшены по размеру: снимок описывает их, сохранённая копия — нет.
+  const chunk = "x".repeat(800_000);
+  const long: Session = {
+    ...base,
+    history: [
+      { role: "user", content: chunk + "1" },
+      { role: "user", content: chunk + "2" },
+      { role: "user", content: chunk + "3" },
+    ],
+  };
+  const storedLong = sessionForSave(long);
+  assert.equal(storedLong.contextUsed, null);
+  assert.equal(storedLong.history.length, 2);
+  assert.equal(long.history.length, 3);
+  // Ничего не убрано: счётчик описывает сохранённую историю и сохраняется.
+  const plain: Session = { ...base, history: [{ role: "user", content: "привет" }] };
+  assert.equal(sessionForSave(plain).contextUsed, 5000);
+});
+
+test("после перезагрузки липкий imagesOmitted не обнуляет счётчик", () => {
+  // Чат когда-то содержал картинку: флаг остался липким, но история
+  // прочитана уже без картинок. stripImages ничего не убирает, снимок
+  // описывает сохранённую историю — он выживает; флаг для UI остаётся.
+  const reloaded: Session = {
+    ...newSession(),
+    history: [{ role: "user", content: "кадр описан" }],
+    imagesOmitted: true,
+    contextUsed: 5000,
+  };
+  const stored = sessionForSave(reloaded);
+  assert.equal(stored.contextUsed, 5000);
+  assert.equal(stored.imagesOmitted, true);
 });
 
 test("счётчик показывает размер последнего запроса, а не накапливает", () => {

@@ -123,6 +123,17 @@ function contextOf(row: Record<string, unknown>): number | null {
     if (value === null) return null;
     values.push(value);
   }
+  // llama.cpp отдаёт окно в data[].meta.n_ctx; meta.n_ctx_train —
+  // обучающий контекст модели, а не окно, и не читается.
+  const meta = row.meta;
+  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+    const nested = meta as Record<string, unknown>;
+    if (nested.n_ctx != null) {
+      const value = contextLength(nested.n_ctx);
+      if (value === null) return null;
+      values.push(value);
+    }
+  }
   if (values.length === 0) return null;
   const [first] = values;
   if (values.some((value) => value !== first)) return null;

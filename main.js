@@ -1526,121 +1526,6 @@ function readProvider(item) {
   return provider;
 }
 
-// src/chats.ts
-function newSession() {
-  return { id: newProviderId(), title: "\u0447\u0430\u0442", lines: [], history: [], summary: "", imagesOmitted: false, contextUsed: null };
-}
-function contextLabel(used, limit) {
-  const text = groupDigits(used);
-  if (limit === null) return text;
-  return text + " / " + groupDigits(limit);
-}
-function nextContextUsed(usage) {
-  return usage.prompt + usage.completion;
-}
-function groupDigits(value) {
-  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
-}
-function sessionTitle(lines) {
-  var _a, _b;
-  const text = (_b = (_a = lines.find((line) => line.kind === "user")) == null ? void 0 : _a.text.trim()) != null ? _b : "";
-  if (!text) return "\u0447\u0430\u0442";
-  return text.length > 40 ? text.slice(0, 40) + "\u2026" : text;
-}
-function stripImages(history) {
-  let imagesOmitted = false;
-  const next = history.map((message) => {
-    if (!Array.isArray(message.content)) return message;
-    const parts = message.content.filter((part) => part.type !== "image_url");
-    if (parts.length === message.content.length) return message;
-    imagesOmitted = true;
-    return { ...message, content: textContent(parts) };
-  });
-  return { history: next, imagesOmitted };
-}
-function textContent(parts) {
-  if (parts.length === 1 && parts[0].type === "text") return parts[0].text;
-  return parts;
-}
-function sessionsFromSaved(saved) {
-  if (!saved || typeof saved !== "object" || !("sessions" in saved)) return null;
-  const data = saved;
-  if (!Array.isArray(data.sessions)) throw new Error("\u0441\u043F\u0438\u0441\u043E\u043A \u0447\u0430\u0442\u043E\u0432 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
-  const ids = /* @__PURE__ */ new Set();
-  const sessions = data.sessions.map((item) => {
-    const session = readSession(item);
-    if (ids.has(session.id)) throw new Error("\u0447\u0430\u0442\u044B \u0441 \u043E\u0434\u0438\u043D\u0430\u043A\u043E\u0432\u044B\u043C id");
-    ids.add(session.id);
-    return session;
-  });
-  const sessionId = typeof data.sessionId === "string" ? data.sessionId : "";
-  return { sessions, sessionId };
-}
-function readSession(item) {
-  if (!item || typeof item !== "object") throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
-  const row = item;
-  if (typeof row.id !== "string" || !row.id.trim()) throw new Error("\u0447\u0430\u0442 \u0431\u0435\u0437 id");
-  if (typeof row.title !== "string") throw new Error("\u0447\u0430\u0442 \u0431\u0435\u0437 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F");
-  if (!Array.isArray(row.lines) || !Array.isArray(row.history)) throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
-  if (typeof row.imagesOmitted !== "boolean") throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
-  if (row.summary !== void 0 && typeof row.summary !== "string") throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
-  return {
-    id: row.id.trim(),
-    title: row.title.trim(),
-    lines: row.lines.map(readLine),
-    history: row.history.map(readMessage),
-    summary: typeof row.summary === "string" ? row.summary : "",
-    imagesOmitted: row.imagesOmitted,
-    contextUsed: readContextUsed(row.contextUsed)
-  };
-}
-function readContextUsed(value) {
-  if (value === void 0 || value === null) return null;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
-  return value;
-}
-function readLine(item) {
-  if (!item || typeof item !== "object") throw new Error("\u0441\u0442\u0440\u043E\u043A\u0430 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u0430");
-  const row = item;
-  if (row.kind !== "user" && row.kind !== "assistant" && row.kind !== "tool" && row.kind !== "error") throw new Error("\u0441\u0442\u0440\u043E\u043A\u0430 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u0430");
-  if (typeof row.text !== "string") throw new Error("\u0441\u0442\u0440\u043E\u043A\u0430 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u0430");
-  return { kind: row.kind, text: row.text };
-}
-function readMessage(item) {
-  if (!item || typeof item !== "object") throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
-  const row = item;
-  if (row.role !== "user" && row.role !== "assistant" && row.role !== "tool" && row.role !== "system") throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
-  const message = { role: row.role, content: readContent(row.content) };
-  if (row.tool_call_id !== void 0) {
-    if (typeof row.tool_call_id !== "string" || !row.tool_call_id) throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
-    message.tool_call_id = row.tool_call_id;
-  }
-  if (row.tool_calls !== void 0) {
-    if (!Array.isArray(row.tool_calls)) throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
-    message.tool_calls = row.tool_calls.map(readToolCall);
-  }
-  return message;
-}
-function readContent(value) {
-  if (value === null || typeof value === "string") return value;
-  if (!Array.isArray(value)) throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
-  return value.map((part) => {
-    if (!part || typeof part !== "object") throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
-    const row = part;
-    if (row.type !== "text" || typeof row.text !== "string") throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
-    return { type: "text", text: row.text };
-  });
-}
-function readToolCall(item) {
-  if (!item || typeof item !== "object") throw new Error("\u0432\u044B\u0437\u043E\u0432 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
-  const row = item;
-  const fn = row.function;
-  if (typeof row.id !== "string" || !row.id || !fn || typeof fn !== "object") throw new Error("\u0432\u044B\u0437\u043E\u0432 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
-  const func = fn;
-  if (typeof func.name !== "string" || typeof func.arguments !== "string") throw new Error("\u0432\u044B\u0437\u043E\u0432 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
-  return { id: row.id, type: "function", function: { name: func.name, arguments: func.arguments } };
-}
-
 // src/history.ts
 var COMPACT_MIN_CHARS = 1e3;
 var SESSION_HISTORY_CHARS_LIMIT = 2e6;
@@ -1706,6 +1591,133 @@ function trimHistory(history, maxChars) {
   }
   const flat = turns.reduce((all, turn) => all.concat(turn), []);
   return { history: flat, droppedTurns };
+}
+
+// src/chats.ts
+var CONTEXT_USED_VERSION = 2;
+function newSession() {
+  return { id: newProviderId(), title: "\u0447\u0430\u0442", lines: [], history: [], summary: "", imagesOmitted: false, contextUsed: null };
+}
+function contextLabel(used, limit) {
+  const text = groupDigits(used);
+  if (limit === null) return text;
+  return text + " / " + groupDigits(limit);
+}
+function nextContextUsed(usage) {
+  return usage.prompt + usage.completion;
+}
+function groupDigits(value) {
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+}
+function sessionTitle(lines) {
+  var _a, _b;
+  const text = (_b = (_a = lines.find((line) => line.kind === "user")) == null ? void 0 : _a.text.trim()) != null ? _b : "";
+  if (!text) return "\u0447\u0430\u0442";
+  return text.length > 40 ? text.slice(0, 40) + "\u2026" : text;
+}
+function stripImages(history) {
+  let imagesOmitted = false;
+  const next = history.map((message) => {
+    if (!Array.isArray(message.content)) return message;
+    const parts = message.content.filter((part) => part.type !== "image_url");
+    if (parts.length === message.content.length) return message;
+    imagesOmitted = true;
+    return { ...message, content: textContent(parts) };
+  });
+  return { history: next, imagesOmitted };
+}
+function textContent(parts) {
+  if (parts.length === 1 && parts[0].type === "text") return parts[0].text;
+  return parts;
+}
+function sessionForSave(session) {
+  const stored = stripImages(session.history);
+  const trimmed = trimHistory(stored.history, SESSION_HISTORY_CHARS_LIMIT);
+  return {
+    ...session,
+    history: trimmed.history,
+    imagesOmitted: session.imagesOmitted || stored.imagesOmitted,
+    contextUsed: stored.imagesOmitted || trimmed.droppedTurns > 0 ? null : session.contextUsed
+  };
+}
+function sessionsFromSaved(saved) {
+  if (!saved || typeof saved !== "object" || !("sessions" in saved)) return null;
+  const data = saved;
+  if (!Array.isArray(data.sessions)) throw new Error("\u0441\u043F\u0438\u0441\u043E\u043A \u0447\u0430\u0442\u043E\u0432 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  const trusted = data.contextUsedVersion === CONTEXT_USED_VERSION;
+  const ids = /* @__PURE__ */ new Set();
+  const sessions = data.sessions.map((item) => {
+    const session = readSession(item, trusted);
+    if (ids.has(session.id)) throw new Error("\u0447\u0430\u0442\u044B \u0441 \u043E\u0434\u0438\u043D\u0430\u043A\u043E\u0432\u044B\u043C id");
+    ids.add(session.id);
+    return session;
+  });
+  const sessionId = typeof data.sessionId === "string" ? data.sessionId : "";
+  return { sessions, sessionId };
+}
+function readSession(item, trusted) {
+  if (!item || typeof item !== "object") throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  const row = item;
+  if (typeof row.id !== "string" || !row.id.trim()) throw new Error("\u0447\u0430\u0442 \u0431\u0435\u0437 id");
+  if (typeof row.title !== "string") throw new Error("\u0447\u0430\u0442 \u0431\u0435\u0437 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F");
+  if (!Array.isArray(row.lines) || !Array.isArray(row.history)) throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  if (typeof row.imagesOmitted !== "boolean") throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  if (row.summary !== void 0 && typeof row.summary !== "string") throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  return {
+    id: row.id.trim(),
+    title: row.title.trim(),
+    lines: row.lines.map(readLine),
+    history: row.history.map(readMessage),
+    summary: typeof row.summary === "string" ? row.summary : "",
+    imagesOmitted: row.imagesOmitted,
+    contextUsed: trusted ? readContextUsed(row.contextUsed) : null
+  };
+}
+function readContextUsed(value) {
+  if (value === void 0 || value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  return value;
+}
+function readLine(item) {
+  if (!item || typeof item !== "object") throw new Error("\u0441\u0442\u0440\u043E\u043A\u0430 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u0430");
+  const row = item;
+  if (row.kind !== "user" && row.kind !== "assistant" && row.kind !== "tool" && row.kind !== "error") throw new Error("\u0441\u0442\u0440\u043E\u043A\u0430 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u0430");
+  if (typeof row.text !== "string") throw new Error("\u0441\u0442\u0440\u043E\u043A\u0430 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u0430");
+  return { kind: row.kind, text: row.text };
+}
+function readMessage(item) {
+  if (!item || typeof item !== "object") throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
+  const row = item;
+  if (row.role !== "user" && row.role !== "assistant" && row.role !== "tool" && row.role !== "system") throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
+  const message = { role: row.role, content: readContent(row.content) };
+  if (row.tool_call_id !== void 0) {
+    if (typeof row.tool_call_id !== "string" || !row.tool_call_id) throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
+    message.tool_call_id = row.tool_call_id;
+  }
+  if (row.tool_calls !== void 0) {
+    if (!Array.isArray(row.tool_calls)) throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
+    message.tool_calls = row.tool_calls.map(readToolCall);
+  }
+  return message;
+}
+function readContent(value) {
+  if (value === null || typeof value === "string") return value;
+  if (!Array.isArray(value)) throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
+  return value.map((part) => {
+    if (!part || typeof part !== "object") throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
+    const row = part;
+    if (row.type !== "text" || typeof row.text !== "string") throw new Error("\u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0447\u0430\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
+    return { type: "text", text: row.text };
+  });
+}
+function readToolCall(item) {
+  if (!item || typeof item !== "object") throw new Error("\u0432\u044B\u0437\u043E\u0432 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  const row = item;
+  const fn = row.function;
+  if (typeof row.id !== "string" || !row.id || !fn || typeof fn !== "object") throw new Error("\u0432\u044B\u0437\u043E\u0432 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  const func = fn;
+  if (typeof func.name !== "string" || typeof func.arguments !== "string") throw new Error("\u0432\u044B\u0437\u043E\u0432 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  return { id: row.id, type: "function", function: { name: func.name, arguments: func.arguments } };
 }
 
 // src/compact.ts
@@ -1919,6 +1931,15 @@ function contextOf(row) {
     const value = contextLength(row[key]);
     if (value === null) return null;
     values.push(value);
+  }
+  const meta = row.meta;
+  if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+    const nested = meta;
+    if (nested.n_ctx != null) {
+      const value = contextLength(nested.n_ctx);
+      if (value === null) return null;
+      values.push(value);
+    }
   }
   if (values.length === 0) return null;
   const [first] = values;
@@ -3045,12 +3066,8 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     return listedModels(JSON.parse(res.text));
   }
   async saveSettings() {
-    const sessions = this.sessions.map((session) => {
-      const stored = stripImages(session.history);
-      const trimmed = trimHistory(stored.history, SESSION_HISTORY_CHARS_LIMIT);
-      return { ...session, history: trimmed.history, imagesOmitted: session.imagesOmitted || stored.imagesOmitted };
-    });
-    await this.saveData({ ...this.settings, sessions, sessionId: this.sessionId, focusPath: this.focusPath, focusFollow: this.focusFollow });
+    const sessions = this.sessions.map(sessionForSave);
+    await this.saveData({ ...this.settings, sessions, sessionId: this.sessionId, focusPath: this.focusPath, focusFollow: this.focusFollow, contextUsedVersion: CONTEXT_USED_VERSION });
   }
   async activate() {
     var _a;
@@ -3130,6 +3147,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
         this.push({ kind: "error", text: "\u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u0436\u0430\u0442\u044C \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442: " + message + ". \u041E\u0442\u043F\u0440\u0430\u0432\u043B\u044F\u044E \u043A\u0430\u043A \u0435\u0441\u0442\u044C." });
       }
     }
+    session.contextUsed = null;
     session.history.push({ role: "user", content: messageContent(prompt, attachments) });
     this.push({ kind: "user", text: userLine(task, attachments.map((item) => item.name)) });
     this.paint();
@@ -3178,6 +3196,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.push({ kind: "error", text: message });
+      session.contextUsed = null;
     } finally {
       const final = compactHistory(messages.filter((item) => item.role !== "system"), this.settings.historyKeep);
       session.history = final.history;

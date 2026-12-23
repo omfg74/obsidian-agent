@@ -141,6 +141,53 @@ test("битый или разный размер окна не подменяе
   for (const model of models) assert.equal(model.context, null);
 });
 
+test("llama.cpp: окно читается из meta.n_ctx, обучающий контекст игнорируется", () => {
+  const models = listedModels({
+    data: [
+      {
+        id: "qwen-local",
+        meta: { n_ctx: 128000, n_ctx_train: 32768, total: "128000" },
+      },
+      {
+        id: "train-only",
+        meta: { n_ctx_train: 32768 },
+      },
+      {
+        id: "same-window",
+        context_length: 8192,
+        meta: { n_ctx: 8192, n_ctx_train: 1024 },
+      },
+      {
+        id: "conflict",
+        context_window: 4096,
+        meta: { n_ctx: 8192 },
+      },
+    ],
+  });
+  const context = (id: string) => models.find((model) => model.id === id)?.context;
+  assert.equal(context("qwen-local"), 128000);
+  assert.equal(context("train-only"), null);
+  assert.equal(context("same-window"), 8192);
+  assert.equal(context("conflict"), null);
+});
+
+test("битый meta.n_ctx и отсутствие meta не подменяются", () => {
+  const models = listedModels({
+    data: [
+      { id: "string", meta: { n_ctx: "128000" } },
+      { id: "zero", meta: { n_ctx: 0 } },
+      { id: "negative", meta: { n_ctx: -1 } },
+      { id: "fraction", meta: { n_ctx: 12.5 } },
+      { id: "no-meta", meta: {} },
+      { id: "null-meta", meta: null },
+      { id: "string-meta", meta: "128000" },
+      { id: "array-meta", meta: [] },
+      { id: "null-ctx", meta: { n_ctx: null } },
+    ],
+  });
+  for (const model of models) assert.equal(model.context, null);
+});
+
 test("вход и выход together считаются ценой", () => {
   const [model] = listedModels({
     data: [{ id: "llama", pricing: { input: 0.18, output: 0.18, hourly: 0 } }],

@@ -2,9 +2,9 @@ import { Component, FuzzySuggestModal, ItemView, MarkdownRenderer, MarkdownView,
 import { assertAttachRoom, filePickerAccept, messageContent, pasteFiles, pickFiles, prepareFile, userLine, type Attachment } from "./attach.ts";
 import { DOCUMENT_EXTENSIONS } from "./documents.ts";
 import { assertModeTool, readTurnText, runAgent, systemPrompt, visibleTools, watchStop, type AssistantTurn, type ChatMessage } from "./agent.ts";
-import { contextLabel, newSession, nextContextUsed, sessionTitle, sessionsFromSaved, stripImages, type ChatLine, type Session } from "./chats.ts";
+import { CONTEXT_USED_VERSION, contextLabel, newSession, nextContextUsed, sessionForSave, sessionTitle, sessionsFromSaved, type ChatLine, type Session } from "./chats.ts";
 import { COMPACT_KEEP_TURNS, compactHistoryWithModel, needsCompaction, splitForSummary } from "./compact.ts";
-import { compactHistory, trimHistory, SESSION_HISTORY_CHARS_LIMIT } from "./history.ts";
+import { compactHistory } from "./history.ts";
 import { listedModels, modelMenuLabel, modelNotes, type ListedModel } from "./models.ts";
 import { capacitorOptions, httpRoute, readHttpResult, withDeadline, type HttpInit } from "./http.ts";
 import { AGENT_MODES, assignProviderBase, chatCompletionsUrl, freshSettings, HISTORY_KEEP_MAX, HISTORY_KEEP_MIN, MAX_STEPS, modelsEndpoint, newProviderId, parseHistoryKeepInput, presetById, PROVIDER_PRESETS, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved, type AgentMode, type AgentSettings, type Provider } from "./settings.ts";
@@ -286,12 +286,10 @@ export default class AgentPlugin extends Plugin {
   async saveSettings() {
     // Картинки убираются всегда; по размеру отбрасываются только самые
     // старые целые ходы сохраняемой копии. История в памяти не режется.
-    const sessions = this.sessions.map((session) => {
-      const stored = stripImages(session.history);
-      const trimmed = trimHistory(stored.history, SESSION_HISTORY_CHARS_LIMIT);
-      return { ...session, history: trimmed.history, imagesOmitted: session.imagesOmitted || stored.imagesOmitted };
-    });
-    await this.saveData({ ...this.settings, sessions, sessionId: this.sessionId, focusPath: this.focusPath, focusFollow: this.focusFollow });
+    // Если копия потеряла картинки или ходы, её счётчик контекста
+    // обнуляется (sessionForSave): старый снимок эту копию не описывает.
+    const sessions = this.sessions.map(sessionForSave);
+    await this.saveData({ ...this.settings, sessions, sessionId: this.sessionId, focusPath: this.focusPath, focusFollow: this.focusFollow, contextUsedVersion: CONTEXT_USED_VERSION });
   }
 
   async activate() {
@@ -380,6 +378,9 @@ export default class AgentPlugin extends Plugin {
         // Историю и конспект не трогаем, продолжаем обычную отправку.
       }
     }
+    // Счётчик скрыт до первого usage нового запроса: старый снимок
+    // описывает историю без нового сообщения и вложения.
+    session.contextUsed = null;
     session.history.push({ role: "user", content: messageContent(prompt, attachments) });
     this.push({ kind: "user", text: userLine(task, attachments.map((item) => item.name)) });
     this.paint();
@@ -436,6 +437,11 @@ export default class AgentPlugin extends Plugin {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.push({ kind: "error", text: message });
+      // Ошибка, стоп или лимит шагов: история изменилась (ходы
+      // инструментов, обрыв), а usage последнего запроса её не описывает.
+      // Побочный эффект: автосжатие разоружено до первого успешного
+      // usage — известное ограничение (§5, §16.6 SPEC).
+      session.contextUsed = null;
     } finally {
       // Выход по maxSteps/stop возможен сразу после результатов инструментов:
       // сворачиваем сохранённую историю, чтобы обещание §4.3/§5 SPEC держалось.
