@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertModeTool, readTurn, readTurnText, runAgent, systemPrompt, TOOLS, toolsForMode, visibleToolResult, visibleTools } from "./agent.ts";
+import { assertModeTool, readTurn, readTurnText, runAgent, systemPrompt, TOOLS, toolsForMode, TurnReader, visibleToolResult, visibleTools } from "./agent.ts";
 import { replaceOnce } from "./replace.ts";
 import { bytesToBase64, type Attachment } from "./attach.ts";
 import { dispatchTool, resolvePath, type VaultFs } from "./vault.ts";
@@ -497,6 +497,177 @@ test("finish_reason length остаётся как прислал провайд
   });
   assert.equal(turn.finishReason, "length");
   assert.equal(readTurn({ choices: [{ message: { content: "ок" } }] }).finishReason, null);
+});
+
+function sseLine(event: unknown): string {
+  return "data: " + JSON.stringify(event);
+}
+
+const SSE_SAMPLE = [
+  ": ping",
+  "event: message",
+  sseLine({ choices: [{ finish_reason: null, delta: { content: "При" } }], usage: { prompt_tokens: 7 } }),
+  sseLine({ choices: [{ finish_reason: null, delta: { content: "вет, " } }], usage: { prompt_tokens: 0 } }),
+  sseLine({
+    choices: [{
+      finish_reason: null,
+      delta: {
+        tool_calls: [
+          { index: 1, id: "b", function: { name: "append_note", arguments: "{\"text\":" } },
+          { index: 0, id: "a", function: { name: "read_note", arguments: "{\"path\":" } },
+        ],
+      },
+    }],
+  }),
+  sseLine({
+    choices: [{
+      finish_reason: "tool_calls",
+      delta: {
+        tool_calls: [
+          { index: 0, function: { arguments: "\"a.md\"}" } },
+          { index: 1, function: { arguments: "\"привет\"}" } },
+        ],
+      },
+    }],
+    usage: { completion_tokens: 5 },
+  }),
+  sseLine({ choices: [{ finish_reason: "stop", delta: {} }], usage: { completion_tokens: 9 } }),
+  "data: [DONE]",
+  sseLine({ choices: [{ finish_reason: null, delta: { content: "после DONE" } }] }),
+].join("\n");
+
+test("TurnReader на полном потоке даёт тот же ответ, что readTurnText", () => {
+  const expected = readTurnText(SSE_SAMPLE);
+  const reader = new TurnReader();
+  reader.feed(SSE_SAMPLE);
+  assert.deepEqual(reader.finish(), expected);
+  assert.equal(expected.content, "Привет, ");
+  assert.equal(expected.finishReason, "stop");
+  assert.deepEqual(expected.usage, { prompt: 7, completion: 9 });
+  assert.deepEqual(expected.tool_calls?.map((call) => call.function.name), ["read_note", "append_note"]);
+  assert.equal(expected.tool_calls?.[0].function.arguments, '{"path":"a.md"}');
+  assert.equal(expected.tool_calls?.[1].function.arguments, '{"text":"привет"}');
+});
+
+test("TurnReader не теряет символы при разбиении потока на любой позиции", () => {
+  const expected = readTurnText(SSE_SAMPLE);
+  for (let i = 0; i <= SSE_SAMPLE.length; i++) {
+    const deltas: string[] = [];
+    const reader = new TurnReader((text) => deltas.push(text));
+    reader.feed(SSE_SAMPLE.slice(0, i));
+    reader.feed(SSE_SAMPLE.slice(i));
+    assert.deepEqual(reader.finish(), expected, "разбиение на позиции " + i);
+    assert.equal(deltas.join(""), expected.content);
+  }
+});
+
+test("onDelta вызывается только для непустого content и по порядку", () => {
+  const deltas: string[] = [];
+  const reader = new TurnReader((text) => deltas.push(text));
+  reader.feed([
+    sseLine({ choices: [{ delta: { content: "", reasoning_content: "думаю" } }] }),
+    sseLine({ choices: [{ delta: { content: "раз" } }] }),
+    sseLine({ choices: [{ delta: {} }] }),
+    sseLine({ choices: [{ delta: { content: "два" } }] }),
+    "data: [DONE]",
+  ].join("\n"));
+  reader.finish();
+  assert.deepEqual(deltas, ["раз", "два"]);
+});
+
+test("[DONE] прекращает обработку событий после него", () => {
+  const reader = new TurnReader();
+  reader.feed('data: {"choices":[{"delta":{"content":"ок"}}]}\ndata: [DONE]\n');
+  reader.feed('data: {"choices":[{"delta":{"content":"поздний"}}]}\n');
+  const turn = reader.finish();
+  assert.equal(turn.content, "ок");
+});
+
+test("ошибки TurnReader совпадают с ошибками readTurnText", () => {
+  const emptyBody = () => {
+    const reader = new TurnReader();
+    reader.feed("");
+    reader.finish();
+  };
+  assert.throws(emptyBody, /в ответе нет сообщения/);
+  assert.throws(() => readTurnText(""), /в ответе нет сообщения/);
+  assert.throws(() => {
+    const reader = new TurnReader();
+    reader.feed("data:\n");
+    reader.finish();
+  }, /в ответе нет сообщения/);
+  assert.throws(() => {
+    const reader = new TurnReader();
+    reader.feed("data: {битый}\n");
+    reader.finish();
+  }, /в ответе нет сообщения/);
+  assert.throws(() => {
+    const reader = new TurnReader();
+    reader.feed('data: {"usage":{"prompt_tokens":1}}\n');
+    reader.finish();
+  }, /в ответе нет сообщения/);
+  assert.throws(() => {
+    const reader = new TurnReader();
+    reader.feed('data: {"error":{"message":"слот занят"}}\n');
+    reader.finish();
+  }, /слот занят/);
+});
+
+test("feed после finish — ошибка", () => {
+  const reader = new TurnReader();
+  reader.feed('data: {"choices":[{"delta":{"content":"ок"}}]}\n');
+  assert.equal(reader.finish().content, "ок");
+  assert.throws(() => reader.feed("data: ещё\n"), /поток уже завершён/);
+});
+
+test("TurnReader понимает CRLF, в том числе разрыв между \\r и \\n", () => {
+  const expected = readTurnText(SSE_SAMPLE);
+  const crlf = SSE_SAMPLE.replace(/\n/g, "\r\n");
+  assert.deepEqual(readTurnText(crlf), expected);
+  const reader = new TurnReader();
+  const at = crlf.indexOf("\r\n") + 1; // первый кусок кончается \\r, второй начинается с \\n
+  reader.feed(crlf.slice(0, at));
+  reader.feed(crlf.slice(at));
+  assert.deepEqual(reader.finish(), expected);
+});
+
+test("последняя data: строка без завершающего перевода разбирается в finish()", () => {
+  const deltas: string[] = [];
+  const reader = new TurnReader((text) => deltas.push(text));
+  reader.feed('data: {"choices":[{"finish_reason":"stop","delta":{"content":"ок"}}]}');
+  assert.deepEqual(deltas, [], "незавершённая строка остаётся в буфере");
+  const turn = reader.finish();
+  assert.deepEqual(deltas, ["ок"]);
+  assert.equal(turn.content, "ок");
+  assert.equal(turn.finishReason, "stop");
+});
+
+test("TurnReader сохраняет 4-байтовый UTF-8 (эмодзи) в content и дельтах", () => {
+  const deltas: string[] = [];
+  const reader = new TurnReader((text) => deltas.push(text));
+  reader.feed('data: {"choices":[{"delta":{"content":"привет 🚗🚗"}}]}\ndata: [DONE]\n');
+  const turn = reader.finish();
+  assert.equal(turn.content, "привет 🚗🚗");
+  assert.deepEqual(deltas, ["привет 🚗🚗"]);
+});
+
+test("runAgent передаёт onDelta в post, а частичный текст в историю не попадает", async () => {
+  const deltas: string[] = [];
+  const messages: { role: string; content: string }[] = [{ role: "user", content: "привет" }];
+  await runAgent({
+    messages,
+    maxSteps: 2,
+    onDelta: (text) => deltas.push(text),
+    post: async (_history, onDelta) => {
+      onDelta?.("при");
+      onDelta?.("вет");
+      return { content: "привет", finishReason: "stop", usage: null };
+    },
+    callTool: async () => ({ text: "нет" }),
+  });
+  assert.deepEqual(deltas, ["при", "вет"]);
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages[1], { role: "assistant", content: "привет" });
 });
 
 test("web-инструменты без сети отбиваются guard-ом", async () => {

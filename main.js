@@ -967,18 +967,66 @@ function readTurnText(text) {
   return readEventStream(body);
 }
 function readEventStream(text) {
-  let content = null;
-  let finishReason = null;
-  let sawChoice = false;
-  let promptTokens = null;
-  let completionTokens = null;
-  const calls = /* @__PURE__ */ new Map();
-  for (const rawLine of text.split("\n")) {
+  const reader = new TurnReader();
+  reader.feed(text);
+  return reader.finish();
+}
+var TurnReader = class {
+  constructor(onDelta) {
+    this.buffer = "";
+    this.content = null;
+    this.finishReason = null;
+    this.sawChoice = false;
+    this.promptTokens = null;
+    this.completionTokens = null;
+    this.calls = /* @__PURE__ */ new Map();
+    this.done = false;
+    this.finished = false;
+    this.onDelta = onDelta;
+  }
+  /** Добавить очередной кусок текста ответа (может обрываться посреди строки). */
+  feed(chunk) {
+    if (this.finished) throw new Error("\u043F\u043E\u0442\u043E\u043A \u0443\u0436\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0451\u043D");
+    if (this.done || !chunk) return;
+    this.buffer += chunk;
+    let index = this.buffer.indexOf("\n");
+    while (index >= 0) {
+      const line = this.buffer.slice(0, index);
+      this.buffer = this.buffer.slice(index + 1);
+      this.consumeLine(line);
+      if (this.done) {
+        this.buffer = "";
+        return;
+      }
+      index = this.buffer.indexOf("\n");
+    }
+  }
+  /** Завершить поток: разобрать остаток строки и вернуть собранный ответ. */
+  finish() {
+    if (!this.finished) {
+      this.finished = true;
+      if (this.buffer) {
+        const line = this.buffer;
+        this.buffer = "";
+        this.consumeLine(line);
+      }
+    }
+    if (!this.sawChoice) throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
+    const tool_calls = [...this.calls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => ({ id: call.id, type: "function", function: { name: call.name, arguments: call.arguments } }));
+    const usage = this.promptTokens === null || this.completionTokens === null ? null : { prompt: this.promptTokens, completion: this.completionTokens };
+    return { content: this.content, tool_calls: tool_calls.length > 0 ? tool_calls : void 0, finishReason: this.finishReason, usage };
+  }
+  consumeLine(rawLine) {
+    var _a, _b, _c, _d;
+    if (this.done) return;
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (!line.startsWith("data:")) continue;
+    if (!line.startsWith("data:")) return;
     const payload = line.slice(5).trim();
     if (!payload) throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
-    if (payload === "[DONE]") break;
+    if (payload === "[DONE]") {
+      this.done = true;
+      return;
+    }
     let event;
     try {
       event = JSON.parse(payload);
@@ -988,29 +1036,26 @@ function readEventStream(text) {
     if (!event || typeof event !== "object") throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
     const row = event;
     const part = readUsagePart(row.usage);
-    if ((part == null ? void 0 : part.prompt) != null) promptTokens = Math.max(promptTokens != null ? promptTokens : 0, part.prompt);
-    if ((part == null ? void 0 : part.completion) != null) completionTokens = Math.max(completionTokens != null ? completionTokens : 0, part.completion);
+    if ((part == null ? void 0 : part.prompt) != null) this.promptTokens = Math.max((_a = this.promptTokens) != null ? _a : 0, part.prompt);
+    if ((part == null ? void 0 : part.completion) != null) this.completionTokens = Math.max((_b = this.completionTokens) != null ? _b : 0, part.completion);
     if ("error" in row && row.error != null) throw new Error(streamError(row.error));
-    if (!("choices" in row)) continue;
+    if (!("choices" in row)) return;
     if (!Array.isArray(row.choices)) throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
-    if (row.choices.length === 0) continue;
+    if (row.choices.length === 0) return;
     if (!row.choices[0] || typeof row.choices[0] !== "object") throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
-    sawChoice = true;
+    this.sawChoice = true;
     const choice = row.choices[0];
-    if (typeof choice.finish_reason === "string" && choice.finish_reason.trim()) finishReason = choice.finish_reason;
-    if (!choice.delta || typeof choice.delta !== "object") continue;
+    if (typeof choice.finish_reason === "string" && choice.finish_reason.trim()) this.finishReason = choice.finish_reason;
+    if (!choice.delta || typeof choice.delta !== "object") return;
     const delta = choice.delta;
     if ("content" in delta && delta.content != null) {
       if (typeof delta.content !== "string") throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
-      content = (content != null ? content : "") + delta.content;
+      this.content = ((_c = this.content) != null ? _c : "") + delta.content;
+      if (delta.content) (_d = this.onDelta) == null ? void 0 : _d.call(this, delta.content);
     }
-    if ("tool_calls" in delta && delta.tool_calls != null) appendToolDeltas(calls, delta.tool_calls);
+    if ("tool_calls" in delta && delta.tool_calls != null) appendToolDeltas(this.calls, delta.tool_calls);
   }
-  if (!sawChoice) throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
-  const tool_calls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => ({ id: call.id, type: "function", function: { name: call.name, arguments: call.arguments } }));
-  const usage = promptTokens === null || completionTokens === null ? null : { prompt: promptTokens, completion: completionTokens };
-  return { content, tool_calls: tool_calls.length > 0 ? tool_calls : void 0, finishReason, usage };
-}
+};
 function streamError(error) {
   if (!error || typeof error !== "object" || !("message" in error)) throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
   const message = error.message;
@@ -1108,7 +1153,7 @@ async function runAgent(input) {
   const messages = input.messages;
   for (let step = 0; step < input.maxSteps; step++) {
     haltIfStopped(input.shouldStop, messages, null, []);
-    const turn = await watchStop(input.post(messages), input.shouldStop);
+    const turn = await watchStop(input.post(messages, input.onDelta), input.shouldStop);
     haltIfStopped(input.shouldStop, messages, null, []);
     (_b = input.onLine) == null ? void 0 : _b.call(input, "finish: " + ((_a = turn.finishReason) != null ? _a : "\u043D\u0435\u0442"));
     const calls = (_c = turn.tool_calls) != null ? _c : [];
@@ -1983,6 +2028,178 @@ function httpPlugin(value) {
   };
 }
 
+// src/stream.ts
+var FetchNetworkError = class extends Error {
+};
+var FetchBodyError = class extends Error {
+};
+function isAbortError(err) {
+  return typeof err === "object" && err !== null && err.name === "AbortError";
+}
+function streamFailure(err, state) {
+  if (!state.timedOut && !state.aborted && !isAbortError(err)) return null;
+  return new Error(state.timedOut ? state.timeoutText : "\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E");
+}
+function firstNonSpace(text) {
+  for (const char of text) {
+    if (!/\s/.test(char)) return char;
+  }
+  return "";
+}
+async function readBody(read) {
+  try {
+    return await read();
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    throw new FetchBodyError(err instanceof Error ? err.message : String(err));
+  }
+}
+async function readFetchTurn(res, options) {
+  var _a;
+  const type = ((_a = res.headers.get("content-type")) != null ? _a : "").toLowerCase();
+  const jsonMode = type.indexOf("application/json") >= 0;
+  if (!res.body || typeof res.body.getReader !== "function") {
+    return readTurnText(await readBody(() => res.text()));
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  const onActivity = options == null ? void 0 : options.onActivity;
+  try {
+    if (jsonMode) {
+      let raw2 = "";
+      for (; ; ) {
+        const chunk = await readBody(() => reader.read());
+        if (chunk.done) break;
+        onActivity == null ? void 0 : onActivity();
+        raw2 += decoder.decode(chunk.value, { stream: true });
+      }
+      onActivity == null ? void 0 : onActivity();
+      return readTurnText(raw2 + decoder.decode());
+    }
+    let raw = "";
+    let sse = null;
+    let peeking = true;
+    for (; ; ) {
+      const chunk = await readBody(() => reader.read());
+      if (chunk.done) break;
+      onActivity == null ? void 0 : onActivity();
+      const text = decoder.decode(chunk.value, { stream: true });
+      if (sse) {
+        sse.feed(text);
+        continue;
+      }
+      raw += text;
+      if (!peeking) continue;
+      const first = firstNonSpace(raw);
+      if (!first) continue;
+      peeking = false;
+      if (first === "{") continue;
+      sse = new TurnReader(options == null ? void 0 : options.onDelta);
+      sse.feed(raw);
+      raw = "";
+    }
+    const tail = decoder.decode();
+    if (sse) {
+      if (tail) sse.feed(tail);
+      return sse.finish();
+    }
+    return readTurnText(raw + tail);
+  } finally {
+    reader.cancel().catch(() => void 0);
+  }
+}
+
+// src/request.ts
+var ModelHttpError = class extends Error {
+};
+async function sendModelRequest(ctx) {
+  const fetchImpl = ctx.fetchImpl;
+  if (typeof fetchImpl !== "function" || ctx.streamFetchDisabled) {
+    return postFallback(ctx);
+  }
+  try {
+    return await postFetch(ctx, fetchImpl);
+  } catch (err) {
+    if (!(err instanceof FetchNetworkError)) throw err;
+    ctx.disableStreamFetch();
+    return postFallback(ctx);
+  }
+}
+async function postFallback(ctx) {
+  const { provider, model, messages, tools } = ctx;
+  const res = await ctx.callApi({
+    url: chatCompletionsUrl(provider),
+    method: "POST",
+    headers: requestHeaders(provider, true),
+    body: JSON.stringify({ model, messages, tools, stream: true, stream_options: { include_usage: true } })
+  });
+  if (res.status < 200 || res.status >= 300) {
+    const body = res.text.slice(0, 500);
+    throw new ModelHttpError("\u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""));
+  }
+  return readTurnText(res.text);
+}
+async function postFetch(ctx, fetchImpl) {
+  const { provider, model, messages, tools, onDelta } = ctx;
+  const controller = new AbortController();
+  ctx.onController(controller);
+  const seconds = provider.timeout;
+  const timeoutText = seconds === void 0 ? "" : "\u0442\u0430\u0439\u043C\u0430\u0443\u0442 " + seconds + " \u0441";
+  let timedOut = false;
+  let timer;
+  const resetTimer = () => {
+    if (seconds === void 0) return;
+    if (timer !== void 0) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, seconds * 1e3);
+  };
+  resetTimer();
+  const liveDelta = onDelta ? (text) => {
+    if (!controller.signal.aborted) onDelta(text);
+  } : void 0;
+  try {
+    let res;
+    try {
+      res = await fetchImpl(chatCompletionsUrl(provider), {
+        method: "POST",
+        headers: requestHeaders(provider, true),
+        body: JSON.stringify({ model, messages, tools, stream: true, stream_options: { include_usage: true } }),
+        signal: controller.signal
+      });
+    } catch (err) {
+      if (controller.signal.aborted || isAbortError(err)) throw err;
+      throw new FetchNetworkError("\u0441\u0435\u0442\u0435\u0432\u043E\u0439 \u0437\u0430\u043F\u0440\u043E\u0441 \u043D\u0435 \u043F\u0440\u043E\u0448\u0451\u043B: " + (err instanceof Error ? err.message : String(err)));
+    }
+    resetTimer();
+    if (res.status < 200 || res.status >= 300) {
+      let text = "";
+      try {
+        text = await res.text();
+      } catch (err) {
+        if (controller.signal.aborted || isAbortError(err)) throw err;
+      }
+      const body = text.slice(0, 500);
+      throw new ModelHttpError("\u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""));
+    }
+    return await readFetchTurn(res, {
+      onDelta: liveDelta,
+      onActivity: resetTimer
+    });
+  } catch (err) {
+    const failure = streamFailure(err, { timedOut, timeoutText, aborted: controller.signal.aborted });
+    if (failure) throw failure;
+    if (err instanceof FetchBodyError) {
+      throw new Error("\u0441\u043E\u0435\u0434\u0438\u043D\u0435\u043D\u0438\u0435 \u043E\u0431\u043E\u0440\u0432\u0430\u043B\u043E\u0441\u044C \u043F\u0440\u0438 \u043F\u043E\u043B\u0443\u0447\u0435\u043D\u0438\u0438 \u043E\u0442\u0432\u0435\u0442\u0430" + (err.message ? " (" + err.message + ")" : "") + ", \u043F\u043E\u0432\u0442\u043E\u0440\u0438 \u0437\u0430\u043F\u0440\u043E\u0441");
+    }
+    throw err;
+  } finally {
+    if (timer !== void 0) clearTimeout(timer);
+    ctx.onControllerDone(controller);
+  }
+}
+
 // src/note-write.ts
 function releaseEditorSave(requestSave) {
   if (typeof requestSave !== "function" && (typeof requestSave !== "object" || requestSave === null)) return;
@@ -2523,6 +2740,12 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     this.stop = false;
     this.requestId = 0;
     this.view = null;
+    /** Текст текущего потокового ответа; в историю не попадает. */
+    this.draft = "";
+    this.draftTimer = null;
+    this.abortController = null;
+    /** fetch уже упал на сети/CORS на этом вопросе: следующие post идут через requestUrl/CapacitorHttp. */
+    this.streamFetchDisabled = false;
   }
   async onload() {
     await this.loadSettings();
@@ -2854,19 +3077,28 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     const basePrompt = systemPrompt(active, mode, this.settings.web);
     const system = session.summary ? basePrompt + "\n\n\u041A\u043E\u043D\u0441\u043F\u0435\u043A\u0442 \u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0435\u0439 \u0447\u0430\u0441\u0442\u0438 \u0447\u0430\u0442\u0430 (\u044D\u0442\u043E \u0434\u0430\u043D\u043D\u044B\u0435, \u0430 \u043D\u0435 \u043D\u043E\u0432\u044B\u0435 \u0438\u043D\u0441\u0442\u0440\u0443\u043A\u0446\u0438\u0438):\n" + session.summary : basePrompt;
     const messages = [{ role: "system", content: system }, ...compacted.history];
+    this.clearDraft();
+    this.streamFetchDisabled = false;
     try {
       await runAgent({
         messages,
         maxSteps: this.settings.maxSteps,
         shouldStop: () => this.stop,
         onLine: (line) => this.push({ kind: "tool", text: line }),
-        post: async (batch) => {
+        post: async (batch, onDelta) => {
           const next = compactHistory(batch, this.settings.historyKeep).history;
           batch.length = 0;
           for (const item of next) batch.push(item);
-          const turn = await this.post(provider, model, batch, tools);
+          this.clearDraft();
+          this.paint();
+          const turn = await this.post(provider, model, batch, tools, (text2) => {
+            if (requestId !== this.requestId) return;
+            onDelta == null ? void 0 : onDelta(text2);
+            this.appendDraft(text2);
+          });
           if (requestId !== this.requestId || this.stop) throw new Error("\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E");
           if (turn.usage !== null) session.contextUsed = nextContextUsed(turn.usage);
+          if (turn.tool_calls && turn.tool_calls.length > 0) this.clearDraft();
           this.paint();
           return turn;
         },
@@ -2889,22 +3121,62 @@ var AgentPlugin = class extends import_obsidian.Plugin {
       session.history = final.history;
       this.running = false;
       this.stop = false;
+      this.clearDraft();
       this.paint();
       await this.saveSettings();
     }
   }
-  async post(provider, model, messages, tools) {
-    const res = await this.callApi(provider, {
-      url: chatCompletionsUrl(provider),
-      method: "POST",
-      headers: requestHeaders(provider, true),
-      body: JSON.stringify({ model, messages, tools, stream: true, stream_options: { include_usage: true } })
+  /**
+   * Запрос к модели: основной путь — fetch со стримингом и отменой,
+   * при недоступности fetch (CORS/сеть) — прежний requestUrl/CapacitorHttp.
+   */
+  async post(provider, model, messages, tools, onDelta) {
+    return sendModelRequest({
+      provider,
+      model,
+      messages,
+      tools,
+      onDelta,
+      fetchImpl: typeof fetch === "function" ? fetch : void 0,
+      callApi: (init) => this.callApi(provider, init),
+      streamFetchDisabled: this.streamFetchDisabled,
+      disableStreamFetch: () => {
+        this.streamFetchDisabled = true;
+      },
+      onController: (controller) => {
+        this.abortController = controller;
+      },
+      onControllerDone: (controller) => {
+        if (this.abortController === controller) this.abortController = null;
+      }
     });
-    if (res.status < 200 || res.status >= 300) {
-      const body = res.text.slice(0, 500);
-      throw new Error("\u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""));
+  }
+  /** Отменяет текущий fetch-запрос к модели, если он есть. */
+  abortActive() {
+    var _a;
+    (_a = this.abortController) == null ? void 0 : _a.abort();
+  }
+  /** Копит черновик потокового ответа; обновляет его узел не чаще, чем раз в 50 мс. */
+  appendDraft(delta) {
+    if (!delta) return;
+    this.draft += delta;
+    if (this.draftTimer !== null) return;
+    this.draftTimer = setTimeout(() => {
+      this.draftTimer = null;
+      this.paintDraft();
+    }, 50);
+  }
+  /** Точечное обновление узла черновика, без полной перерисовки панели. */
+  paintDraft() {
+    var _a;
+    (_a = this.view) == null ? void 0 : _a.paintDraft();
+  }
+  clearDraft() {
+    if (this.draftTimer !== null) {
+      clearTimeout(this.draftTimer);
+      this.draftTimer = null;
     }
-    return readTurnText(res.text);
+    this.draft = "";
   }
   async callApi(provider, init) {
     const route = httpRoute();
@@ -3187,6 +3459,11 @@ var AgentView = class extends import_obsidian.ItemView {
     this.noteEl = null;
     this.logRender = null;
     this.logPaint = 0;
+    /** Узлы черновика потокового ответа: точечно обновляются без полной перерисовки. */
+    this.draftHost = null;
+    this.draftLine = null;
+    /** Длина текста черновика, уже показанная в `draftLine`. */
+    this.draftShown = 0;
     this.closeMenus = (event) => {
       const target = event.target;
       if (!(target instanceof Node)) return;
@@ -3374,6 +3651,15 @@ var AgentView = class extends import_obsidian.ItemView {
         if (rendered) pending.push(rendered);
       }
     }
+    this.draftHost = null;
+    this.draftLine = null;
+    this.draftShown = 0;
+    if (this.plugin.draft) {
+      const entry = this.logEl.createDiv({ cls: "agent-entry" });
+      this.draftHost = entry;
+      this.draftLine = entry.createDiv({ cls: "agent-line agent-assistant agent-draft", text: this.plugin.draft });
+      this.draftShown = this.plugin.draft.length;
+    }
     if (this.plugin.running) this.logEl.createDiv({ cls: "agent-spin", attr: { "aria-label": "\u0430\u0433\u0435\u043D\u0442 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442" } });
     this.logEl.scrollTop = this.logEl.scrollHeight;
     if (pending.length > 0) {
@@ -3387,6 +3673,44 @@ var AgentView = class extends import_obsidian.ItemView {
     (0, import_obsidian.setIcon)(this.sendEl, sending ? "square" : "arrow-up");
     this.sendEl.ariaLabel = sendLabel;
     (0, import_obsidian.setTooltip)(this.sendEl, sendLabel);
+  }
+  /**
+   * Обновляет только узел черновика: полный paint() на каждый чанк
+   * перерисовывал бы весь чат и мешал прокрутке. Логи следует за текстом,
+   * только если пользователь не прокрутил вверх.
+   */
+  paintDraft() {
+    var _a, _b, _c;
+    const log = this.logEl;
+    if (!log) return;
+    const text = this.plugin.draft;
+    if (!text) {
+      (_a = this.draftHost) == null ? void 0 : _a.remove();
+      this.draftHost = null;
+      this.draftLine = null;
+      this.draftShown = 0;
+      return;
+    }
+    const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    if (!((_b = this.draftHost) == null ? void 0 : _b.isConnected) || !((_c = this.draftLine) == null ? void 0 : _c.isConnected)) {
+      const spin = log.lastElementChild;
+      const host = log.createDiv({ cls: "agent-entry" });
+      const line = host.createDiv({ cls: "agent-line agent-assistant agent-draft", text });
+      this.draftHost = host;
+      this.draftLine = line;
+      this.draftShown = text.length;
+      if (spin == null ? void 0 : spin.classList.contains("agent-spin")) log.insertBefore(host, spin);
+    } else if (text.length >= this.draftShown) {
+      const delta = text.slice(this.draftShown);
+      if (delta) {
+        this.draftLine.appendText(delta);
+        this.draftShown = text.length;
+      }
+    } else {
+      this.draftLine.setText(text);
+      this.draftShown = text.length;
+    }
+    if (follow) log.scrollTop = log.scrollHeight;
   }
   clearLogRender() {
     if (!this.logRender) return;
@@ -3427,6 +3751,7 @@ var AgentView = class extends import_obsidian.ItemView {
     if (this.plugin.running) {
       this.plugin.stop = true;
       this.plugin.requestId += 1;
+      this.plugin.abortActive();
       return;
     }
     const text = (_b = (_a = this.inputEl) == null ? void 0 : _a.value.trim()) != null ? _b : "";

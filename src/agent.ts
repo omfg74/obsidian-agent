@@ -372,18 +372,79 @@ export function readTurnText(text: string): AssistantTurn {
 }
 
 function readEventStream(text: string): AssistantTurn {
-  let content: string | null = null;
-  let finishReason: string | null = null;
-  let sawChoice = false;
-  let promptTokens: number | null = null;
-  let completionTokens: number | null = null;
-  const calls = new Map<number, { id: string; name: string; arguments: string }>();
-  for (const rawLine of text.split("\n")) {
+  const reader = new TurnReader();
+  reader.feed(text);
+  return reader.finish();
+}
+
+/**
+ * Инкрементальный разбор SSE: один и тот же код работает и для полного
+ * текста, и для чанков, приходящих по мере генерации. Неполная строка
+ * остаётся в буфере до следующего feed() или finish().
+ */
+export class TurnReader {
+  private buffer = "";
+  private content: string | null = null;
+  private finishReason: string | null = null;
+  private sawChoice = false;
+  private promptTokens: number | null = null;
+  private completionTokens: number | null = null;
+  private calls = new Map<number, { id: string; name: string; arguments: string }>();
+  private done = false;
+  private finished = false;
+  private readonly onDelta?: (text: string) => void;
+
+  constructor(onDelta?: (text: string) => void) {
+    this.onDelta = onDelta;
+  }
+
+  /** Добавить очередной кусок текста ответа (может обрываться посреди строки). */
+  feed(chunk: string): void {
+    if (this.finished) throw new Error("поток уже завершён");
+    if (this.done || !chunk) return;
+    this.buffer += chunk;
+    let index = this.buffer.indexOf("\n");
+    while (index >= 0) {
+      const line = this.buffer.slice(0, index);
+      this.buffer = this.buffer.slice(index + 1);
+      this.consumeLine(line);
+      if (this.done) {
+        // После [DONE] хвост буфера уже не разбираем.
+        this.buffer = "";
+        return;
+      }
+      index = this.buffer.indexOf("\n");
+    }
+  }
+
+  /** Завершить поток: разобрать остаток строки и вернуть собранный ответ. */
+  finish(): AssistantTurn {
+    if (!this.finished) {
+      this.finished = true;
+      if (this.buffer) {
+        const line = this.buffer;
+        this.buffer = "";
+        this.consumeLine(line);
+      }
+    }
+    if (!this.sawChoice) throw new Error("в ответе нет сообщения");
+    const tool_calls = [...this.calls.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, call]) => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: call.arguments } }));
+    const usage = this.promptTokens === null || this.completionTokens === null ? null : { prompt: this.promptTokens, completion: this.completionTokens };
+    return { content: this.content, tool_calls: tool_calls.length > 0 ? tool_calls : undefined, finishReason: this.finishReason, usage };
+  }
+
+  private consumeLine(rawLine: string) {
+    if (this.done) return;
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (!line.startsWith("data:")) continue;
+    if (!line.startsWith("data:")) return;
     const payload = line.slice(5).trim();
     if (!payload) throw new Error("в ответе нет сообщения");
-    if (payload === "[DONE]") break;
+    if (payload === "[DONE]") {
+      this.done = true;
+      return;
+    }
     let event: unknown;
     try {
       event = JSON.parse(payload);
@@ -393,30 +454,25 @@ function readEventStream(text: string): AssistantTurn {
     if (!event || typeof event !== "object") throw new Error("в ответе нет сообщения");
     const row = event as { error?: unknown; choices?: unknown; usage?: unknown };
     const part = readUsagePart(row.usage);
-    if (part?.prompt != null) promptTokens = Math.max(promptTokens ?? 0, part.prompt);
-    if (part?.completion != null) completionTokens = Math.max(completionTokens ?? 0, part.completion);
+    if (part?.prompt != null) this.promptTokens = Math.max(this.promptTokens ?? 0, part.prompt);
+    if (part?.completion != null) this.completionTokens = Math.max(this.completionTokens ?? 0, part.completion);
     if ("error" in row && row.error != null) throw new Error(streamError(row.error));
-    if (!("choices" in row)) continue;
+    if (!("choices" in row)) return;
     if (!Array.isArray(row.choices)) throw new Error("в ответе нет сообщения");
-    if (row.choices.length === 0) continue;
+    if (row.choices.length === 0) return;
     if (!row.choices[0] || typeof row.choices[0] !== "object") throw new Error("в ответе нет сообщения");
-    sawChoice = true;
+    this.sawChoice = true;
     const choice = row.choices[0] as { finish_reason?: unknown; delta?: unknown };
-    if (typeof choice.finish_reason === "string" && choice.finish_reason.trim()) finishReason = choice.finish_reason;
-    if (!choice.delta || typeof choice.delta !== "object") continue;
+    if (typeof choice.finish_reason === "string" && choice.finish_reason.trim()) this.finishReason = choice.finish_reason;
+    if (!choice.delta || typeof choice.delta !== "object") return;
     const delta = choice.delta as { content?: unknown; tool_calls?: unknown };
     if ("content" in delta && delta.content != null) {
       if (typeof delta.content !== "string") throw new Error("в ответе нет сообщения");
-      content = (content ?? "") + delta.content;
+      this.content = (this.content ?? "") + delta.content;
+      if (delta.content) this.onDelta?.(delta.content);
     }
-    if ("tool_calls" in delta && delta.tool_calls != null) appendToolDeltas(calls, delta.tool_calls);
+    if ("tool_calls" in delta && delta.tool_calls != null) appendToolDeltas(this.calls, delta.tool_calls);
   }
-  if (!sawChoice) throw new Error("в ответе нет сообщения");
-  const tool_calls = [...calls.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([, call]) => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: call.arguments } }));
-  const usage = promptTokens === null || completionTokens === null ? null : { prompt: promptTokens, completion: completionTokens };
-  return { content, tool_calls: tool_calls.length > 0 ? tool_calls : undefined, finishReason, usage };
 }
 
 function streamError(error: unknown): string {
@@ -520,16 +576,18 @@ function haltIfStopped(shouldStop: (() => boolean) | undefined, messages: ChatMe
 
 export async function runAgent(input: {
   messages: ChatMessage[];
-  post: (messages: ChatMessage[]) => Promise<AssistantTurn>;
+  post: (messages: ChatMessage[], onDelta?: (text: string) => void) => Promise<AssistantTurn>;
   callTool: ToolHandler;
   maxSteps: number;
   shouldStop?: () => boolean;
   onLine?: (line: string) => void;
+  /** Куски текста ответа по мере генерации; в историю не попадают. */
+  onDelta?: (text: string) => void;
 }): Promise<ChatMessage[]> {
   const messages = input.messages;
   for (let step = 0; step < input.maxSteps; step++) {
     haltIfStopped(input.shouldStop, messages, null, []);
-    const turn = await watchStop(input.post(messages), input.shouldStop);
+    const turn = await watchStop(input.post(messages, input.onDelta), input.shouldStop);
     haltIfStopped(input.shouldStop, messages, null, []);
     input.onLine?.("finish: " + (turn.finishReason ?? "нет"));
     const calls = turn.tool_calls ?? [];
