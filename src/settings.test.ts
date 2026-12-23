@@ -155,6 +155,72 @@ test("таймаут провайдера читается в секундах, 
   }), /таймаут/);
 });
 
+test("старый провайдер без параметров генерации читается и не получает их", () => {
+  const settings = settingsFromSaved({
+    providers: [{ id: "a", name: "A", base: "https://example/v1", key: "", model: "m" }],
+  });
+  const provider = settings.providers[0];
+  assert.equal("temperature" in provider, false);
+  assert.equal("maxTokens" in provider, false);
+  assert.equal("reasoningEffort" in provider, false);
+});
+
+test("явные undefined параметров генерации не создают полей и не падают", () => {
+  const settings = settingsFromSaved({
+    providers: [{
+      id: "a", name: "A", base: "https://example/v1", key: "", model: "m",
+      temperature: undefined, maxTokens: undefined, reasoningEffort: undefined,
+    }],
+  });
+  const provider = settings.providers[0];
+  assert.equal("temperature" in provider, false);
+  assert.equal("maxTokens" in provider, false);
+  assert.equal("reasoningEffort" in provider, false);
+});
+
+test("параметры генерации читаются с границами, ноль температуры не теряется", () => {
+  const settings = settingsFromSaved({
+    providers: [{
+      id: "a", name: "A", base: "https://example/v1", key: "", model: "m",
+      temperature: 0, maxTokens: 1, reasoningEffort: "low",
+    }],
+  });
+  assert.equal(settings.providers[0].temperature, 0);
+  assert.equal(settings.providers[0].maxTokens, 1);
+  assert.equal(settings.providers[0].reasoningEffort, "low");
+  const upper = settingsFromSaved({
+    providers: [{
+      id: "a", name: "A", base: "https://example/v1", key: "", model: "m",
+      temperature: 2, maxTokens: 1000000, reasoningEffort: "high",
+    }],
+  });
+  assert.equal(upper.providers[0].temperature, 2);
+  assert.equal(upper.providers[0].maxTokens, 1000000);
+  assert.equal(upper.providers[0].reasoningEffort, "high");
+  const medium = settingsFromSaved({
+    providers: [{ id: "a", name: "A", base: "https://example/v1", key: "", model: "m", reasoningEffort: "medium" }],
+  });
+  assert.equal(medium.providers[0].reasoningEffort, "medium");
+});
+
+test("битые параметры генерации не подменяются молча", () => {
+  for (const bad of [-0.1, 2.1, "0.5", NaN]) {
+    assert.throws(() => settingsFromSaved({
+      providers: [{ id: "a", name: "A", base: "https://example/v1", key: "", model: "m", temperature: bad }],
+    }), /температура провайдера повреждена/, "ожидалась ошибка для " + String(bad));
+  }
+  for (const bad of [0, 1.5, "100", 1000001]) {
+    assert.throws(() => settingsFromSaved({
+      providers: [{ id: "a", name: "A", base: "https://example/v1", key: "", model: "m", maxTokens: bad }],
+    }), /лимит токенов провайдера повреждён/, "ожидалась ошибка для " + String(bad));
+  }
+  for (const bad of ["max", 5]) {
+    assert.throws(() => settingsFromSaved({
+      providers: [{ id: "a", name: "A", base: "https://example/v1", key: "", model: "m", reasoningEffort: bad }],
+    }), /усилие рассуждения повреждено/, "ожидалась ошибка для " + String(bad));
+  }
+});
+
 test("шаги принимаются до 100 и не выше", () => {
   assert.equal(settingsFromSaved({ providers: [], maxSteps: 100 }).maxSteps, 100);
   assert.throws(() => settingsFromSaved({ providers: [], maxSteps: 101 }), /шаги/);

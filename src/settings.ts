@@ -1,3 +1,5 @@
+export type ReasoningEffort = "low" | "medium" | "high";
+
 export interface Provider {
   id: string;
   name: string;
@@ -9,6 +11,12 @@ export interface Provider {
   preset?: string;
   /** Секунды ожидания следующих данных. Нет поля — предел самого Obsidian. */
   timeout?: number;
+  /** Температура 0..2. Нет поля — не отправлять. */
+  temperature?: number;
+  /** Лимит токенов ответа, целое 1..1000000. Нет поля — не отправлять. */
+  maxTokens?: number;
+  /** Усилие рассуждения. Нет поля — не отправлять. */
+  reasoningEffort?: ReasoningEffort;
 }
 
 export interface ProviderPreset {
@@ -366,6 +374,24 @@ function readProvider(item: unknown): Provider {
       throw new Error("таймаут провайдера повреждён");
     }
     provider.timeout = row.timeout;
+  }
+  if ("temperature" in row && row.temperature !== undefined) {
+    if (typeof row.temperature !== "number" || !Number.isFinite(row.temperature) || row.temperature < 0 || row.temperature > 2) {
+      throw new Error("температура провайдера повреждена");
+    }
+    provider.temperature = row.temperature;
+  }
+  if ("maxTokens" in row && row.maxTokens !== undefined) {
+    if (typeof row.maxTokens !== "number" || !Number.isInteger(row.maxTokens) || row.maxTokens < 1 || row.maxTokens > 1000000) {
+      throw new Error("лимит токенов провайдера повреждён");
+    }
+    provider.maxTokens = row.maxTokens;
+  }
+  if ("reasoningEffort" in row && row.reasoningEffort !== undefined) {
+    if (row.reasoningEffort !== "low" && row.reasoningEffort !== "medium" && row.reasoningEffort !== "high") {
+      throw new Error("усилие рассуждения повреждено");
+    }
+    provider.reasoningEffort = row.reasoningEffort;
   }
   return provider;
 }

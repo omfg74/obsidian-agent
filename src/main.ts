@@ -8,7 +8,7 @@ import { compactHistory, trimHistory, SESSION_HISTORY_CHARS_LIMIT } from "./hist
 import { listedModels, modelMenuLabel, modelNotes, type ListedModel } from "./models.ts";
 import { capacitorOptions, httpRoute, readHttpResult, withDeadline, type HttpInit } from "./http.ts";
 import { AGENT_MODES, assignProviderBase, chatCompletionsUrl, freshSettings, HISTORY_KEEP_MAX, HISTORY_KEEP_MIN, MAX_STEPS, modelsEndpoint, newProviderId, parseHistoryKeepInput, presetById, PROVIDER_PRESETS, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved, type AgentMode, type AgentSettings, type Provider } from "./settings.ts";
-import { sendModelRequest } from "./request.ts";
+import { chatRequestBody, sendModelRequest } from "./request.ts";
 import { readOpenNote, releaseEditorSave, writeOpenNote, type OpenEditor } from "./note-write.ts";
 import { dispatchTool, type VaultFs, type WebHttp } from "./vault.ts";
 
@@ -255,7 +255,8 @@ export default class AgentPlugin extends Plugin {
       url: chatCompletionsUrl(provider),
       method: "POST",
       headers: requestHeaders(provider, true),
-      body: JSON.stringify({ model, messages, stream: false }),
+      // Инструменты намеренно не передаём: конспект — служебный запрос.
+      body: JSON.stringify(chatRequestBody(provider, model, messages, undefined, { stream: false })),
     });
     if (res.status < 200 || res.status >= 300) {
       const body = res.text.slice(0, 500);
@@ -473,6 +474,9 @@ export default class AgentPlugin extends Plugin {
       disableStreamFetch: () => {
         this.streamFetchDisabled = true;
       },
+      // Каскад не досылает шаги после «стопа»: на fallback-пути отмена
+      // requestUrl не доходит до запроса, проверяем признак сами.
+      isStopped: () => this.stop,
       onController: (controller) => {
         this.abortController = controller;
       },
@@ -1507,6 +1511,61 @@ class AgentSettingTab extends PluginSettingTab {
         provider.timeout = timeout;
         await this.plugin.saveSettings();
       }));
+    new Setting(containerEl)
+      .setName("Температура")
+      .setDesc("От 0 до 2. Пусто — провайдер решает сам.")
+      .addText((text) => text.setPlaceholder("например 0.7").setValue(provider.temperature === undefined ? "" : String(provider.temperature)).onChange(async (value) => {
+        // Пустой ввод не сохраняем как 0: Number("") === 0 молча зафиксировал
+        // бы нулевую температуру.
+        const raw = value.trim();
+        if (raw === "") {
+          delete provider.temperature;
+          await this.plugin.saveSettings();
+          this.plugin.paint();
+          return;
+        }
+        const temperature = Number(raw);
+        if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
+          new Notice("температура: число от 0 до 2");
+          return;
+        }
+        provider.temperature = temperature;
+        await this.plugin.saveSettings();
+        this.plugin.paint();
+      }));
+    new Setting(containerEl)
+      .setName("Лимит токенов ответа")
+      .setDesc("Целое от 1 до 1000000. Пусто — без поля max_tokens.")
+      .addText((text) => text.setPlaceholder("например 4096").setValue(provider.maxTokens === undefined ? "" : String(provider.maxTokens)).onChange(async (value) => {
+        const raw = value.trim();
+        if (raw === "") {
+          delete provider.maxTokens;
+          await this.plugin.saveSettings();
+          return;
+        }
+        const maxTokens = Number(raw);
+        if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 1000000) {
+          new Notice("лимит токенов: целое от 1 до 1000000");
+          return;
+        }
+        provider.maxTokens = maxTokens;
+        await this.plugin.saveSettings();
+      }));
+    new Setting(containerEl)
+      .setName("Усилие рассуждения")
+      .setDesc("Для моделей с рассуждениями. Пусто — провайдер решает сам.")
+      .addDropdown((menu) => {
+        menu.addOption("", "не задавать");
+        menu.addOption("low", "low");
+        menu.addOption("medium", "medium");
+        menu.addOption("high", "high");
+        menu.setValue(provider.reasoningEffort ?? "").onChange(async (value) => {
+          if (!value) delete provider.reasoningEffort;
+          else if (value === "low" || value === "medium" || value === "high") provider.reasoningEffort = value;
+          await this.plugin.saveSettings();
+          this.plugin.paint();
+        });
+      });
   }
 
   private async addProvider(presetId: string) {

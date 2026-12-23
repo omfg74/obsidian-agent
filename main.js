@@ -1505,6 +1505,24 @@ function readProvider(item) {
     }
     provider.timeout = row.timeout;
   }
+  if ("temperature" in row && row.temperature !== void 0) {
+    if (typeof row.temperature !== "number" || !Number.isFinite(row.temperature) || row.temperature < 0 || row.temperature > 2) {
+      throw new Error("\u0442\u0435\u043C\u043F\u0435\u0440\u0430\u0442\u0443\u0440\u0430 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u0430");
+    }
+    provider.temperature = row.temperature;
+  }
+  if ("maxTokens" in row && row.maxTokens !== void 0) {
+    if (typeof row.maxTokens !== "number" || !Number.isInteger(row.maxTokens) || row.maxTokens < 1 || row.maxTokens > 1e6) {
+      throw new Error("\u043B\u0438\u043C\u0438\u0442 \u0442\u043E\u043A\u0435\u043D\u043E\u0432 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0430 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+    }
+    provider.maxTokens = row.maxTokens;
+  }
+  if ("reasoningEffort" in row && row.reasoningEffort !== void 0) {
+    if (row.reasoningEffort !== "low" && row.reasoningEffort !== "medium" && row.reasoningEffort !== "high") {
+      throw new Error("\u0443\u0441\u0438\u043B\u0438\u0435 \u0440\u0430\u0441\u0441\u0443\u0436\u0434\u0435\u043D\u0438\u044F \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0435\u043D\u043E");
+    }
+    provider.reasoningEffort = row.reasoningEffort;
+  }
   return provider;
 }
 
@@ -2111,35 +2129,78 @@ async function readFetchTurn(res, options) {
 
 // src/request.ts
 var ModelHttpError = class extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
 };
-async function sendModelRequest(ctx) {
-  const fetchImpl = ctx.fetchImpl;
-  if (typeof fetchImpl !== "function" || ctx.streamFetchDisabled) {
-    return postFallback(ctx);
-  }
-  try {
-    return await postFetch(ctx, fetchImpl);
-  } catch (err) {
-    if (!(err instanceof FetchNetworkError)) throw err;
-    ctx.disableStreamFetch();
-    return postFallback(ctx);
-  }
+function chatRequestBody(provider, model, messages, tools, options) {
+  const body = { model, messages };
+  if (provider.temperature !== void 0) body.temperature = provider.temperature;
+  if (provider.maxTokens !== void 0) body.max_tokens = provider.maxTokens;
+  if (provider.reasoningEffort !== void 0) body.reasoning_effort = provider.reasoningEffort;
+  if ((options == null ? void 0 : options.includeTools) !== false && Array.isArray(tools) && tools.length > 0) body.tools = tools;
+  const stream = (options == null ? void 0 : options.stream) !== false;
+  body.stream = stream;
+  if (stream && (options == null ? void 0 : options.includeUsage) !== false) body.stream_options = { include_usage: true };
+  return body;
 }
-async function postFallback(ctx) {
+function requestSteps() {
+  return [
+    { stream: true, includeUsage: true },
+    { stream: true, includeUsage: false },
+    { stream: false }
+  ];
+}
+async function sendModelRequest(ctx) {
+  var _a;
+  let lastHttpError = null;
+  const state = { fetchDisabled: ctx.streamFetchDisabled };
+  for (const step of requestSteps()) {
+    if ((_a = ctx.isStopped) == null ? void 0 : _a.call(ctx)) throw new Error("\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E");
+    try {
+      return await sendStep(ctx, step, state);
+    } catch (err) {
+      if (err instanceof ModelHttpError && (err.status === 400 || err.status === 422)) {
+        lastHttpError = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastHttpError != null ? lastHttpError : new Error("\u0437\u0430\u043F\u0440\u043E\u0441 \u043A \u043C\u043E\u0434\u0435\u043B\u0438 \u043D\u0435 \u0432\u044B\u043F\u043E\u043B\u043D\u0435\u043D");
+}
+async function sendStep(ctx, step, state) {
+  const fetchImpl = ctx.fetchImpl;
+  if (typeof fetchImpl === "function" && !state.fetchDisabled) {
+    try {
+      return await postFetchStep(ctx, fetchImpl, step);
+    } catch (err) {
+      if (err instanceof FetchNetworkError) {
+        state.fetchDisabled = true;
+        ctx.disableStreamFetch();
+        return postFallbackStep(ctx, step);
+      }
+      throw err;
+    }
+  }
+  return postFallbackStep(ctx, step);
+}
+async function postFallbackStep(ctx, step) {
   const { provider, model, messages, tools } = ctx;
   const res = await ctx.callApi({
     url: chatCompletionsUrl(provider),
     method: "POST",
     headers: requestHeaders(provider, true),
-    body: JSON.stringify({ model, messages, tools, stream: true, stream_options: { include_usage: true } })
+    body: JSON.stringify(chatRequestBody(provider, model, messages, tools, step))
   });
   if (res.status < 200 || res.status >= 300) {
     const body = res.text.slice(0, 500);
-    throw new ModelHttpError("\u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""));
+    throw new ModelHttpError("\u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""), res.status);
   }
   return readTurnText(res.text);
 }
-async function postFetch(ctx, fetchImpl) {
+async function postFetchStep(ctx, fetchImpl, step) {
   const { provider, model, messages, tools, onDelta } = ctx;
   const controller = new AbortController();
   ctx.onController(controller);
@@ -2165,7 +2226,7 @@ async function postFetch(ctx, fetchImpl) {
       res = await fetchImpl(chatCompletionsUrl(provider), {
         method: "POST",
         headers: requestHeaders(provider, true),
-        body: JSON.stringify({ model, messages, tools, stream: true, stream_options: { include_usage: true } }),
+        body: JSON.stringify(chatRequestBody(provider, model, messages, tools, step)),
         signal: controller.signal
       });
     } catch (err) {
@@ -2181,7 +2242,7 @@ async function postFetch(ctx, fetchImpl) {
         if (controller.signal.aborted || isAbortError(err)) throw err;
       }
       const body = text.slice(0, 500);
-      throw new ModelHttpError("\u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""));
+      throw new ModelHttpError("\u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""), res.status);
     }
     return await readFetchTurn(res, {
       onDelta: liveDelta,
@@ -2957,7 +3018,8 @@ var AgentPlugin = class extends import_obsidian.Plugin {
       url: chatCompletionsUrl(provider),
       method: "POST",
       headers: requestHeaders(provider, true),
-      body: JSON.stringify({ model, messages, stream: false })
+      // Инструменты намеренно не передаём: конспект — служебный запрос.
+      body: JSON.stringify(chatRequestBody(provider, model, messages, void 0, { stream: false }))
     });
     if (res.status < 200 || res.status >= 300) {
       const body = res.text.slice(0, 500);
@@ -3143,6 +3205,9 @@ var AgentPlugin = class extends import_obsidian.Plugin {
       disableStreamFetch: () => {
         this.streamFetchDisabled = true;
       },
+      // Каскад не досылает шаги после «стопа»: на fallback-пути отмена
+      // requestUrl не доходит до запроса, проверяем признак сами.
+      isStopped: () => this.stop,
       onController: (controller) => {
         this.abortController = controller;
       },
@@ -4089,6 +4154,51 @@ var AgentSettingTab = class extends import_obsidian.PluginSettingTab {
       provider.timeout = timeout;
       await this.plugin.saveSettings();
     }));
+    new import_obsidian.Setting(containerEl).setName("\u0422\u0435\u043C\u043F\u0435\u0440\u0430\u0442\u0443\u0440\u0430").setDesc("\u041E\u0442 0 \u0434\u043E 2. \u041F\u0443\u0441\u0442\u043E \u2014 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440 \u0440\u0435\u0448\u0430\u0435\u0442 \u0441\u0430\u043C.").addText((text) => text.setPlaceholder("\u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 0.7").setValue(provider.temperature === void 0 ? "" : String(provider.temperature)).onChange(async (value) => {
+      const raw = value.trim();
+      if (raw === "") {
+        delete provider.temperature;
+        await this.plugin.saveSettings();
+        this.plugin.paint();
+        return;
+      }
+      const temperature = Number(raw);
+      if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
+        new import_obsidian.Notice("\u0442\u0435\u043C\u043F\u0435\u0440\u0430\u0442\u0443\u0440\u0430: \u0447\u0438\u0441\u043B\u043E \u043E\u0442 0 \u0434\u043E 2");
+        return;
+      }
+      provider.temperature = temperature;
+      await this.plugin.saveSettings();
+      this.plugin.paint();
+    }));
+    new import_obsidian.Setting(containerEl).setName("\u041B\u0438\u043C\u0438\u0442 \u0442\u043E\u043A\u0435\u043D\u043E\u0432 \u043E\u0442\u0432\u0435\u0442\u0430").setDesc("\u0426\u0435\u043B\u043E\u0435 \u043E\u0442 1 \u0434\u043E 1000000. \u041F\u0443\u0441\u0442\u043E \u2014 \u0431\u0435\u0437 \u043F\u043E\u043B\u044F max_tokens.").addText((text) => text.setPlaceholder("\u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 4096").setValue(provider.maxTokens === void 0 ? "" : String(provider.maxTokens)).onChange(async (value) => {
+      const raw = value.trim();
+      if (raw === "") {
+        delete provider.maxTokens;
+        await this.plugin.saveSettings();
+        return;
+      }
+      const maxTokens = Number(raw);
+      if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 1e6) {
+        new import_obsidian.Notice("\u043B\u0438\u043C\u0438\u0442 \u0442\u043E\u043A\u0435\u043D\u043E\u0432: \u0446\u0435\u043B\u043E\u0435 \u043E\u0442 1 \u0434\u043E 1000000");
+        return;
+      }
+      provider.maxTokens = maxTokens;
+      await this.plugin.saveSettings();
+    }));
+    new import_obsidian.Setting(containerEl).setName("\u0423\u0441\u0438\u043B\u0438\u0435 \u0440\u0430\u0441\u0441\u0443\u0436\u0434\u0435\u043D\u0438\u044F").setDesc("\u0414\u043B\u044F \u043C\u043E\u0434\u0435\u043B\u0435\u0439 \u0441 \u0440\u0430\u0441\u0441\u0443\u0436\u0434\u0435\u043D\u0438\u044F\u043C\u0438. \u041F\u0443\u0441\u0442\u043E \u2014 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440 \u0440\u0435\u0448\u0430\u0435\u0442 \u0441\u0430\u043C.").addDropdown((menu) => {
+      var _a2;
+      menu.addOption("", "\u043D\u0435 \u0437\u0430\u0434\u0430\u0432\u0430\u0442\u044C");
+      menu.addOption("low", "low");
+      menu.addOption("medium", "medium");
+      menu.addOption("high", "high");
+      menu.setValue((_a2 = provider.reasoningEffort) != null ? _a2 : "").onChange(async (value) => {
+        if (!value) delete provider.reasoningEffort;
+        else if (value === "low" || value === "medium" || value === "high") provider.reasoningEffort = value;
+        await this.plugin.saveSettings();
+        this.plugin.paint();
+      });
+    });
   }
   async addProvider(presetId) {
     const preset = presetById(presetId);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { HttpInit } from "./http.ts";
-import { ModelHttpError, sendModelRequest, type ModelRequestContext } from "./request.ts";
+import { chatRequestBody, ModelHttpError, requestSteps, sendModelRequest, type ModelRequestContext } from "./request.ts";
 import type { Provider } from "./settings.ts";
 
 const enc = new TextEncoder();
@@ -122,8 +122,58 @@ test("HTTP-ошибка — ModelHttpError, без fallback и без отклю
     () => sendModelRequest(ctx),
     (err: unknown) => err instanceof ModelHttpError && err.message === "модель ответила 500: boom",
   );
+  assert.equal(fetch.calls.length, 1);
   assert.equal(apiCalls.length, 0);
   assert.equal(state.fetchDisabled, false);
+});
+
+test("429 и 403 — один вызов, каскад их не повторяет", async () => {
+  for (const status of [403, 429]) {
+    let calls = 0;
+    const fetch = abortableFetch(() => {
+      calls += 1;
+      return new Response("wait", { status });
+    });
+    const { ctx, apiCalls } = setup(fetch.impl);
+    await assert.rejects(
+      () => sendModelRequest(ctx),
+      (err: unknown) => err instanceof ModelHttpError && err.status === status,
+    );
+    assert.equal(calls, 1);
+    assert.equal(apiCalls.length, 0);
+  }
+});
+
+test("сетевой сбой на шаге 1 отключает fetch для всех шагов каскада", async () => {
+  // Регрессия: признак отключения жил в снимке ctx, и после fallback-400
+  // шаг 2 снова пробовал fetch вместо callApi.
+  const fetch = abortableFetch(() => {
+    throw new TypeError("Failed to fetch");
+  });
+  const { ctx, apiCalls } = setup(fetch.impl);
+  const statuses = [400, 200];
+  ctx.callApi = async (init) => {
+    apiCalls.push(init);
+    const status = statuses[apiCalls.length - 1];
+    return status === 200 ? { status: 200, text: FALLBACK_JSON } : { status, text: "err" };
+  };
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "fallback");
+  assert.equal(fetch.calls.length, 1);
+  assert.equal(apiCalls.length, 2);
+});
+
+test("«стоп» во время каскада не даёт дослать следующие шаги", async () => {
+  let stopped = false;
+  const { ctx, apiCalls } = setup(undefined, { streamFetchDisabled: true });
+  ctx.isStopped = () => stopped;
+  ctx.callApi = async (init) => {
+    apiCalls.push(init);
+    stopped = true; // «стоп» пришло, пока висел шаг 1
+    return { status: 400, text: "err" };
+  };
+  await assert.rejects(() => sendModelRequest(ctx), /остановлено/);
+  assert.equal(apiCalls.length, 1);
 });
 
 test("ошибка провайдера в SSE не повторяет запрос", async () => {
@@ -289,4 +339,172 @@ test("streamFetchDisabled и отсутствие fetch идут сразу в c
   const noFetch = setup(undefined);
   assert.equal((await sendModelRequest(noFetch.ctx)).content, "fallback");
   assert.equal(noFetch.apiCalls.length, 1);
+});
+
+// --- построитель тела запроса (план 05) ---
+
+const MESSAGES = [{ role: "user" as const, content: "привет" }];
+
+test("chatRequestBody: провайдер без параметров — базовое тело в фиксированном порядке", () => {
+  const body = chatRequestBody(PROVIDER, "m", MESSAGES, [{ type: "function" }]);
+  assert.deepEqual(Object.keys(body), ["model", "messages", "tools", "stream", "stream_options"]);
+  assert.equal(body.model, "m");
+  assert.equal(body.stream, true);
+  assert.deepEqual(body.stream_options, { include_usage: true });
+  assert.ok(!("temperature" in body) && !("max_tokens" in body) && !("reasoning_effort" in body));
+});
+
+test("chatRequestBody: параметры генерации, ноль температуры не отбрасывается", () => {
+  const provider: Provider = { ...PROVIDER, temperature: 0, maxTokens: 4096, reasoningEffort: "high" };
+  const body = chatRequestBody(provider, "m", MESSAGES, undefined);
+  assert.deepEqual(Object.keys(body), ["model", "messages", "temperature", "max_tokens", "reasoning_effort", "stream", "stream_options"]);
+  assert.equal(body.temperature, 0);
+  assert.equal(body.max_tokens, 4096);
+  assert.equal(body.reasoning_effort, "high");
+});
+
+test("chatRequestBody: stream false и includeUsage false", () => {
+  const noStream = chatRequestBody(PROVIDER, "m", MESSAGES, undefined, { stream: false });
+  assert.equal(noStream.stream, false);
+  assert.ok(!("stream_options" in noStream));
+
+  const noUsage = chatRequestBody(PROVIDER, "m", MESSAGES, undefined, { includeUsage: false });
+  assert.equal(noUsage.stream, true);
+  assert.ok(!("stream_options" in noUsage));
+});
+
+test("chatRequestBody: пустой tools не отправляется", () => {
+  assert.ok(!("tools" in chatRequestBody(PROVIDER, "m", MESSAGES, [])));
+  assert.ok(!("tools" in chatRequestBody(PROVIDER, "m", MESSAGES, undefined)));
+  assert.ok(!("tools" in chatRequestBody(PROVIDER, "m", MESSAGES, [{ type: "function" }], { includeTools: false })));
+  const tools = [{ type: "function" }];
+  assert.equal(chatRequestBody(PROVIDER, "m", MESSAGES, tools).tools, tools);
+});
+
+test("chatRequestBody: входные provider и messages не мутируются", () => {
+  const provider: Provider = { ...PROVIDER };
+  const messages = [{ role: "user" as const, content: "привет" }];
+  const before = JSON.stringify({ provider, messages });
+  chatRequestBody(provider, "m", messages, [{ type: "function" }], { stream: false });
+  assert.equal(JSON.stringify({ provider, messages }), before);
+});
+
+test("requestSteps: ровно три шага, последний без стрима", () => {
+  assert.deepEqual(requestSteps(), [
+    { stream: true, includeUsage: true },
+    { stream: true, includeUsage: false },
+    { stream: false },
+  ]);
+});
+
+// --- каскад 400/422 (план 05) ---
+
+/** Тело запроса из записанного вызова fetch. */
+function stepBody(init?: RequestInit): Record<string, unknown> {
+  return JSON.parse(String(init?.body));
+}
+
+test("каскад: 2xx на первом шаге — один вызов", async () => {
+  const fetch = abortableFetch(() => sseResponse(SSE_OK));
+  const { ctx, apiCalls } = setup(fetch.impl);
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "раз");
+  assert.equal(fetch.calls.length, 1);
+  assert.equal(apiCalls.length, 0);
+});
+
+test("каскад: 400 на первом шаге, 200 на втором — повтор без stream_options", async () => {
+  const fetch = abortableFetch((init) => {
+    if ("stream_options" in stepBody(init)) return new Response("nope", { status: 400 });
+    return sseResponse(SSE_OK);
+  });
+  const { ctx, apiCalls } = setup(fetch.impl);
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "раз");
+  assert.equal(fetch.calls.length, 2);
+  assert.equal(apiCalls.length, 0);
+  const second = stepBody(fetch.calls[1]);
+  assert.equal(second.stream, true);
+  assert.ok(!("stream_options" in second));
+});
+
+test("каскад: 400 и 422 — третий шаг stream false", async () => {
+  const statuses = [400, 422];
+  const fetch = abortableFetch(() => {
+    const status = statuses.shift();
+    if (status !== undefined) return new Response("err", { status });
+    return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "ок" } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  });
+  const { ctx, apiCalls } = setup(fetch.impl);
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "ок");
+  assert.equal(fetch.calls.length, 3);
+  assert.equal(apiCalls.length, 0);
+  const third = stepBody(fetch.calls[2]);
+  assert.equal(third.stream, false);
+  assert.ok(!("stream_options" in third));
+});
+
+test("каскад: 401 — один вызов, ошибка сразу", async () => {
+  const fetch = abortableFetch(() => new Response("bad key", { status: 401 }));
+  const { ctx, apiCalls } = setup(fetch.impl);
+  await assert.rejects(
+    () => sendModelRequest(ctx),
+    (err: unknown) => err instanceof ModelHttpError && err.status === 401 && err.message === "модель ответила 401: bad key",
+  );
+  assert.equal(fetch.calls.length, 1);
+  assert.equal(apiCalls.length, 0);
+});
+
+test("каскад: все три шага 400 — ошибка последнего ответа, три вызова", async () => {
+  let n = 0;
+  const fetch = abortableFetch(() => new Response("шаг " + ++n, { status: 400 }));
+  const { ctx } = setup(fetch.impl);
+  await assert.rejects(
+    () => sendModelRequest(ctx),
+    (err: unknown) => err instanceof ModelHttpError && err.status === 400 && err.message === "модель ответила 400: шаг 3",
+  );
+  assert.equal(fetch.calls.length, 3);
+});
+
+test("каскад без fetch: 400, 422, 200 через callApi — три вызова", async () => {
+  const { ctx, apiCalls } = setup(undefined);
+  const statuses = [400, 422, 200];
+  ctx.callApi = async (init) => {
+    apiCalls.push(init);
+    const status = statuses[apiCalls.length - 1];
+    return status === 200 ? { status: 200, text: FALLBACK_JSON } : { status, text: "err" };
+  };
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "fallback");
+  assert.equal(apiCalls.length, 3);
+  const first = JSON.parse(String(apiCalls[0].body));
+  const second = JSON.parse(String(apiCalls[1].body));
+  const third = JSON.parse(String(apiCalls[2].body));
+  assert.equal(first.stream, true);
+  assert.deepEqual(first.stream_options, { include_usage: true });
+  assert.equal(second.stream, true);
+  assert.ok(!("stream_options" in second));
+  assert.equal(third.stream, false);
+  assert.ok(!("stream_options" in third));
+});
+
+test("каскад: параметры генерации уходят в тело каждого шага", async () => {
+  const fetch = abortableFetch((init) => {
+    if ("stream_options" in stepBody(init)) return new Response("nope", { status: 400 });
+    return sseResponse(SSE_OK);
+  });
+  const { ctx } = setup(fetch.impl);
+  ctx.provider = { ...PROVIDER, temperature: 0, maxTokens: 4096, reasoningEffort: "low" };
+  await sendModelRequest(ctx);
+  assert.equal(fetch.calls.length, 2);
+  for (const call of fetch.calls) {
+    const body = stepBody(call);
+    assert.equal(body.temperature, 0);
+    assert.equal(body.max_tokens, 4096);
+    assert.equal(body.reasoning_effort, "low");
+  }
 });
