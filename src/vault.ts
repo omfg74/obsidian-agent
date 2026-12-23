@@ -1,6 +1,7 @@
 import { IMAGE_BYTES_LIMIT, IMAGE_TOO_BIG, IMAGE_TYPE, base64ToBytes, bytesToBase64, type Attachment } from "./attach.ts";
-import { appendNote, sliceNote } from "./note-text.ts";
+import { appendNote, sliceLines, sliceNote } from "./note-text.ts";
 import { replaceOnce } from "./replace.ts";
+import { SEARCH_MATCH_LIMIT, formatSearchHits, searchArgs, searchInText, searchablePath, type SearchHit } from "./search.ts";
 import { extractPageText, formatSearchResults, nonTextContentType, pageUrl, parseSearchHtml, blockedPage, searchQuery, searchUrl, trimFetch } from "./web.ts";
 import type { HttpInit } from "./http.ts";
 
@@ -20,6 +21,8 @@ export type Listed = { path: string; folder: boolean };
 export interface VaultFs {
   find(path: string): Promise<{ path: string; folder: boolean } | null>;
   findMany(path: string): Promise<string[]>;
+  /** Пути всех файлов хранилища (без папок). */
+  files(): Promise<string[]>;
   read(path: string): Promise<string>;
   write(path: string, content: string): Promise<void>;
   writeBytes(path: string, bytes: Uint8Array): Promise<void>;
@@ -72,6 +75,17 @@ function noteOffset(args: Record<string, unknown>): number {
   const value = args.offset;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw new Error("offset должен быть целым числом от 0");
   return value;
+}
+
+function lineNumber(args: Record<string, unknown>, key: string): number | undefined {
+  if (!Object.prototype.hasOwnProperty.call(args, key) || args[key] === undefined) return undefined;
+  const value = args[key];
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new Error(key + " должен быть целым числом от 1");
+  return value;
+}
+
+function hasOffsetArg(args: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(args, "offset") && args.offset !== undefined;
 }
 
 function newFilePath(raw: string): string {
@@ -178,9 +192,17 @@ export async function dispatchTool(
     return { text: await createFolder(fs, str(args, "path")) };
   }
   if (name === "read_note") {
+    const startLine = lineNumber(args, "startLine");
+    const endLine = lineNumber(args, "endLine");
+    const ranged = startLine !== undefined || endLine !== undefined;
+    if (ranged && hasOffsetArg(args)) throw new Error("offset и startLine вместе не указываются");
+    const offset = noteOffset(args);
     const path = await resolvePath(fs, str(args, "path"));
     const text = await fs.read(path);
-    return { text: sliceNote(text, noteOffset(args)) };
+    return { text: ranged ? sliceLines(text, startLine, endLine) : sliceNote(text, offset) };
+  }
+  if (name === "search_vault") {
+    return { text: await vaultSearch(fs, args) };
   }
   if (name === "view_image") {
     const path = await resolvePath(fs, str(args, "path"));
@@ -220,6 +242,39 @@ export async function dispatchTool(
     return { text: "отправил в корзину " + path };
   }
   throw new Error("неизвестный инструмент " + name);
+}
+
+async function vaultSearch(fs: VaultFs, args: Record<string, unknown>): Promise<string> {
+  const { query, path } = searchArgs(args);
+  const files = (await fs.files())
+    .filter((file) => searchablePath(file, path))
+    .sort((a, b) => a.localeCompare(b));
+  const hits: SearchHit[] = [];
+  let truncated = false;
+  let unreadable = 0;
+  let index = 0;
+  for (; index < files.length; index++) {
+    if (hits.length >= SEARCH_MATCH_LIMIT) break;
+    let text: string;
+    try {
+      text = await fs.read(files[index]);
+    } catch {
+      unreadable++; // нечитаемый файл не роняет весь поиск, но считается и попадает в отчёт
+      continue;
+    }
+    const found = searchInText(files[index], text, query, SEARCH_MATCH_LIMIT - hits.length);
+    hits.push(...found.hits);
+    if (found.truncated) {
+      truncated = true;
+      index++;
+      break;
+    }
+  }
+  if (files.length > 0 && unreadable === files.length) {
+    throw new Error("search_vault: не прочитал ни один из " + files.length + " файлов");
+  }
+  if (index < files.length && hits.length >= SEARCH_MATCH_LIMIT) truncated = true;
+  return formatSearchHits(query, { hits, truncated, unreadable });
 }
 
 async function webSearch(web: WebHttp, args: Record<string, unknown>): Promise<string> {

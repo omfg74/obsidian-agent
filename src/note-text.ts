@@ -1,4 +1,19 @@
 export const NOTE_CHUNK = 100_000;
+export const LINE_RANGE_LIMIT = 1000;
+
+export function sliceLines(text: string, startLine?: number, endLine?: number): string {
+  if (startLine === undefined && endLine === undefined) return text;
+  const total = text.length === 0 ? 0 : text.split("\n").length;
+  if (startLine !== undefined && (!Number.isInteger(startLine) || startLine < 1)) throw new Error("startLine должен быть целым числом от 1");
+  if (endLine !== undefined && (!Number.isInteger(endLine) || endLine < 1)) throw new Error("endLine должен быть целым числом от 1");
+  if (startLine !== undefined && endLine !== undefined && endLine < startLine) throw new Error("endLine меньше startLine");
+  const from = startLine ?? 1;
+  if (from > total) throw new Error("строка " + from + " за концом заметки (" + total + " строк)");
+  const to = endLine === undefined ? Math.min(total, from + LINE_RANGE_LIMIT - 1) : Math.min(endLine, total);
+  if (to - from + 1 > LINE_RANGE_LIMIT) throw new Error("не больше " + LINE_RANGE_LIMIT + " строк за раз");
+  const lines = text.split("\n");
+  return "строки " + from + "-" + to + " из " + total + "\n" + lines.slice(from - 1, to).join("\n");
+}
 
 export function sliceNote(text: string, offset: number): string {
   if (!Number.isInteger(offset) || offset < 0) throw new Error("offset должен быть целым числом от 0");

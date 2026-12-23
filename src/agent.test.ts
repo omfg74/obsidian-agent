@@ -4,6 +4,8 @@ import { assertModeTool, readTurn, readTurnText, runAgent, systemPrompt, TOOLS, 
 import { replaceOnce } from "./replace.ts";
 import { bytesToBase64, type Attachment } from "./attach.ts";
 import { dispatchTool, resolvePath, type VaultFs } from "./vault.ts";
+import { SEARCH_MATCH_LIMIT } from "./search.ts";
+import { LINE_RANGE_LIMIT } from "./note-text.ts";
 
 test("вложение в сообщении не требует view_image", () => {
   assert.match(systemPrompt("а.md", "chat", false), /уже лежит в его сообщении/);
@@ -21,9 +23,9 @@ test("открытая заметка названа в подсказке", () 
 
 test("режим ограничивает инструменты", () => {
   const names = (mode: "chat" | "write" | "delete" | "all") => toolsForMode(mode).map((tool) => tool.function.name);
-  assert.deepEqual(names("chat"), ["read_note", "list_folder", "view_image", "web_search", "fetch_url"]);
-  assert.deepEqual(names("write"), ["read_note", "view_image", "search_replace", "write_note", "append_note", "save_attachment", "web_search", "fetch_url"]);
-  assert.deepEqual(names("delete"), ["read_note", "list_folder", "view_image", "delete_note", "web_search", "fetch_url"]);
+  assert.deepEqual(names("chat"), ["read_note", "search_vault", "list_folder", "view_image", "web_search", "fetch_url"]);
+  assert.deepEqual(names("write"), ["read_note", "search_vault", "view_image", "search_replace", "write_note", "append_note", "save_attachment", "web_search", "fetch_url"]);
+  assert.deepEqual(names("delete"), ["read_note", "search_vault", "list_folder", "view_image", "delete_note", "web_search", "fetch_url"]);
   assert.deepEqual(toolsForMode("all"), TOOLS);
   assert.throws(() => assertModeTool("chat", "write_note"), /режим chat не даёт write_note/);
   assert.throws(() => assertModeTool("chat", "delete_note"), /режим chat не даёт delete_note/);
@@ -36,6 +38,13 @@ test("режим ограничивает инструменты", () => {
   assert.doesNotThrow(() => assertModeTool("all", "delete_note"));
 });
 
+test("search_vault доступен во всех режимах", () => {
+  for (const mode of ["chat", "write", "delete", "all"] as const) {
+    assert.ok(toolsForMode(mode).some((tool) => tool.function.name === "search_vault"), mode + " видит search_vault");
+    assert.doesNotThrow(() => assertModeTool(mode, "search_vault"));
+  }
+});
+
 test("web-инструменты видны по тумблеру, остальные не тронуты", () => {
   const names = (mode: "chat" | "write" | "delete" | "all", web: boolean) => visibleTools(mode, web).map((tool) => tool.function.name);
   for (const mode of ["chat", "write", "delete", "all"] as const) {
@@ -44,9 +53,9 @@ test("web-инструменты видны по тумблеру, осталь�
       assert.ok(!names(mode, false).includes(name), mode + " без сети не видит " + name);
     }
   }
-  assert.deepEqual(names("chat", false), ["read_note", "list_folder", "view_image"]);
-  assert.deepEqual(names("write", false), ["read_note", "view_image", "search_replace", "write_note", "append_note", "save_attachment"]);
-  assert.deepEqual(names("delete", false), ["read_note", "list_folder", "view_image", "delete_note"]);
+  assert.deepEqual(names("chat", false), ["read_note", "search_vault", "list_folder", "view_image"]);
+  assert.deepEqual(names("write", false), ["read_note", "search_vault", "view_image", "search_replace", "write_note", "append_note", "save_attachment"]);
+  assert.deepEqual(names("delete", false), ["read_note", "search_vault", "list_folder", "view_image", "delete_note"]);
   assert.equal(visibleTools("all", true).length, TOOLS.length);
   assert.equal(visibleTools("all", false).length, TOOLS.length - 2);
 });
@@ -94,6 +103,19 @@ test("подсказка режима говорит, что можно", () => 
   assert.match(systemPrompt("", "all", false), /Режим all/);
 });
 
+test("подсказки зовут искать через search_vault и читать строки", () => {
+  for (const mode of ["chat", "write", "delete", "all"] as const) {
+    assert.match(systemPrompt("", mode, false), /search_vault/);
+    assert.match(systemPrompt("", mode, false), /startLine и endLine/);
+    assert.match(systemPrompt("", mode, false), /строки a-b из N/);
+  }
+  for (const mode of ["write", "all"] as const) {
+    assert.match(systemPrompt("", mode, false), /startLine, endLine/);
+    assert.match(systemPrompt("", mode, false), /не всю заметку целиком/);
+  }
+  assert.ok(systemPrompt("", "write", false).includes("не больше " + LINE_RANGE_LIMIT + " строк"));
+});
+
 test("replaceOnce меняет одно вхождение", () => {
   assert.equal(replaceOnce("абвгде", "абв", "я"), "ягде");
 });
@@ -113,6 +135,9 @@ function memoryFs(): { fs: VaultFs; files: Map<string, string>; images: Map<stri
     },
     async findMany() {
       return [];
+    },
+    async files() {
+      return [...files.keys(), ...images.keys()];
     },
     async read(path) {
       const text = files.get(path);
@@ -147,6 +172,44 @@ function memoryFs(): { fs: VaultFs; files: Map<string, string>; images: Map<stri
     },
   };
   return { fs, files, images, trashed };
+}
+
+function searchFs(contents: Map<string, string>, broken: Set<string> = new Set()): VaultFs {
+  return {
+    async find(path) {
+      return contents.has(path) ? { path, folder: false } : null;
+    },
+    async findMany() {
+      return [];
+    },
+    async files() {
+      return [...contents.keys()];
+    },
+    async read(path) {
+      if (broken.has(path)) throw new Error("битый файл");
+      const text = contents.get(path);
+      if (text === undefined) throw new Error("нет файла " + path);
+      return text;
+    },
+    async write() {
+      throw new Error("нельзя");
+    },
+    async writeBytes() {
+      throw new Error("нельзя");
+    },
+    async bytes() {
+      throw new Error("нельзя");
+    },
+    async children() {
+      return [];
+    },
+    async mkdir() {
+      throw new Error("нельзя");
+    },
+    async trash() {
+      throw new Error("нельзя");
+    },
+  };
 }
 
 test("агент смотрит картинку и правит текст", async () => {
@@ -546,6 +609,9 @@ test("неоднозначный путь не выбирает файл сам"
     async findMany() {
       return ["a/заметка.md", "b/заметка.md"];
     },
+    async files() {
+      return [];
+    },
     async read() {
       throw new Error("нельзя");
     },
@@ -577,6 +643,9 @@ test("heic не отправляется модели", async () => {
       return path === "кадр.heic" ? { path, folder: false } : null;
     },
     async findMany() {
+      return [];
+    },
+    async files() {
       return [];
     },
     async read() {
@@ -615,6 +684,9 @@ test("create_folder создаёт недостающих родителей и 
       return null;
     },
     async findMany() {
+      return [];
+    },
+    async files() {
       return [];
     },
     async read() {
@@ -714,4 +786,117 @@ test("save_attachment сохраняет текстовое вложение к�
   const saved = await dispatchTool(fs, "save_attachment", { name: "заметка.md", path: "заметка.md" }, undefined, attachments);
   assert.equal(saved.text, "сохранил заметка.md");
   assert.equal(new TextDecoder().decode(images.get("заметка.md")), "# заголовок");
+});
+
+test("search_vault ищет по заметкам и пропускает скрытое и бинарное", async () => {
+  const fs = searchFs(new Map([
+    ["b.md", "первая строка\nбез совпадений\n"],
+    ["a.md", "Искомая строка здесь\n"],
+    ["c/глубокий.txt", "Ещё одна искомая строка\n"],
+    [".obsidian/настройка.md", "искомая строка в настройках\n"],
+    ["кадр.png", "искомая строка\n"],
+  ]));
+  const out = await dispatchTool(fs, "search_vault", { query: "Искомая" });
+  assert.equal(out.text, "a.md:1: Искомая строка здесь\nc/глубокий.txt:1: Ещё одна искомая строка");
+});
+
+test("search_vault ограничивает поиск папкой", async () => {
+  const fs = searchFs(new Map([
+    ["папка/a.md", "искомое в папке\n"],
+    ["папка2/b.md", "искомое в папке2\n"],
+    ["c.md", "искомое в корне\n"],
+  ]));
+  const out = await dispatchTool(fs, "search_vault", { query: "искомое", path: "папка" });
+  assert.equal(out.text, "папка/a.md:1: искомое в папке");
+});
+
+test("search_vault переживает нечитаемый файл и сообщает о нём", async () => {
+  const fs = searchFs(new Map([
+    ["a.md", "искомое в a\n"],
+    ["b.md", "искомое в b\n"],
+    ["c.md", "искомое в c\n"],
+  ]), new Set(["b.md"]));
+  const out = await dispatchTool(fs, "search_vault", { query: "искомое" });
+  assert.equal(out.text, "a.md:1: искомое в a\nc.md:1: искомое в c\n(не читался 1 файлов)");
+});
+
+test("search_vault падает, если не прочитался ни один файл-кандидат", async () => {
+  const fs = searchFs(new Map([
+    ["a.md", "искомое в a\n"],
+    ["b.md", "искомое в b\n"],
+  ]), new Set(["a.md", "b.md"]));
+  await assert.rejects(() => dispatchTool(fs, "search_vault", { query: "искомое" }), /search_vault: не прочитал ни один из 2 файлов/);
+});
+
+test("search_vault на пустом хранилище и без совпадений отвечает «ничего не найдено»", async () => {
+  const empty = searchFs(new Map());
+  assert.equal((await dispatchTool(empty, "search_vault", { query: "что-то" })).text, "ничего не найдено: что-то");
+  const noHits = searchFs(new Map([["a.md", "другой текст\n"]]));
+  assert.equal((await dispatchTool(noHits, "search_vault", { query: "что-то" })).text, "ничего не найдено: что-то");
+});
+
+test("search_vault режет выдачу лимитом совпадений", async () => {
+  const many = Array.from({ length: 60 }, (_, index) => "искомая строка " + index).join("\n");
+  const fs = searchFs(new Map([["a.md", many]]));
+  const out = await dispatchTool(fs, "search_vault", { query: "искомая" });
+  const lines = out.text.split("\n");
+  assert.equal(lines.length, SEARCH_MATCH_LIMIT + 1);
+  assert.equal(lines[lines.length - 1], "(обрезано: показаны " + SEARCH_MATCH_LIMIT + " совпадений)");
+  assert.equal(lines[0], "a.md:1: искомая строка 0");
+  assert.equal(lines[SEARCH_MATCH_LIMIT - 1], "a.md:" + SEARCH_MATCH_LIMIT + ": искомая строка " + (SEARCH_MATCH_LIMIT - 1));
+});
+
+test("search_vault не помечает обрезку, когда совпадений ровно по лимиту", async () => {
+  const fs = searchFs(new Map([
+    ["a.md", Array.from({ length: 30 }, (_, index) => "искомая " + index).join("\n")],
+    ["b.md", Array.from({ length: 20 }, (_, index) => "искомая " + index).join("\n")],
+  ]));
+  const out = await dispatchTool(fs, "search_vault", { query: "искомая" });
+  assert.equal(out.text.split("\n").length, SEARCH_MATCH_LIMIT);
+  assert.ok(!out.text.includes("обрезано"));
+});
+
+test("search_vault помечает лимит, пока остались непросмотренные файлы", async () => {
+  // Ограниченная работа: после достижения лимита остальные файлы не читаются,
+  // поэтому пометка ставится, даже если в них совпадений нет (SPEC §7).
+  const fs = searchFs(new Map([
+    ["a.md", Array.from({ length: SEARCH_MATCH_LIMIT }, (_, index) => "искомая " + index).join("\n")],
+    ["z.md", "без совпадений\n"],
+  ]));
+  const out = await dispatchTool(fs, "search_vault", { query: "искомая" });
+  assert.ok(out.text.endsWith("(обрезано: показаны " + SEARCH_MATCH_LIMIT + " совпадений)"));
+});
+
+test("search_vault проверяет аргументы", async () => {
+  const fs = searchFs(new Map());
+  await assert.rejects(() => dispatchTool(fs, "search_vault", {}), /search_vault: query должен быть строкой/);
+  await assert.rejects(() => dispatchTool(fs, "search_vault", { query: "  " }), /search_vault: пустой запрос/);
+  await assert.rejects(() => dispatchTool(fs, "search_vault", { query: "x", path: ".obsidian" }), /папку \.obsidian не читаю/);
+});
+
+test("read_note читает диапазон строк и не смешивает его с offset", async () => {
+  const { fs, files } = memoryFs();
+  files.set("лекция.md", "первая\nвторая\nтретья\nчетвёртая\nпятая");
+  const both = await dispatchTool(fs, "read_note", { path: "лекция.md", startLine: 2, endLine: 3 });
+  assert.equal(both.text, "строки 2-3 из 5\nвторая\nтретья");
+  const from = await dispatchTool(fs, "read_note", { path: "лекция.md", startLine: 4 });
+  assert.equal(from.text, "строки 4-5 из 5\nчетвёртая\nпятая");
+  const to = await dispatchTool(fs, "read_note", { path: "лекция.md", endLine: 2 });
+  assert.equal(to.text, "строки 1-2 из 5\nпервая\nвторая");
+  const over = await dispatchTool(fs, "read_note", { path: "лекция.md", endLine: 99 });
+  assert.equal(over.text, "строки 1-5 из 5\nпервая\nвторая\nтретья\nчетвёртая\nпятая");
+  await assert.rejects(() => dispatchTool(fs, "read_note", { path: "лекция.md", startLine: 1, endLine: 2, offset: 0 }), /offset и startLine вместе не указываются/);
+  await assert.rejects(() => dispatchTool(fs, "read_note", { path: "лекция.md", startLine: 0 }), /startLine должен быть целым числом от 1/);
+  await assert.rejects(() => dispatchTool(fs, "read_note", { path: "лекция.md", startLine: "2" }), /startLine должен быть целым числом от 1/);
+  await assert.rejects(() => dispatchTool(fs, "read_note", { path: "лекция.md", startLine: 6 }), /строка 6 за концом заметки \(5 строк\)/);
+  await assert.rejects(() => dispatchTool(fs, "read_note", { path: "лекция.md", startLine: 3, endLine: 2 }), /endLine меньше startLine/);
+  const old = await dispatchTool(fs, "read_note", { path: "лекция.md", offset: 0 });
+  assert.equal(old.text, "первая\nвторая\nтретья\nчетвёртая\nпятая");
+});
+
+test("read_note проверяет аргументы до чтения файла", async () => {
+  const { fs } = memoryFs();
+  await assert.rejects(() => dispatchTool(fs, "read_note", { path: "нет-такой.md", startLine: 0 }), /startLine должен быть целым числом от 1/);
+  await assert.rejects(() => dispatchTool(fs, "read_note", { path: "нет-такой.md", startLine: 1, endLine: 2, offset: 0 }), /offset и startLine вместе не указываются/);
+  await assert.rejects(() => dispatchTool(fs, "read_note", { path: "нет-такой.md", offset: -1 }), /offset должен быть целым числом от 0/);
 });

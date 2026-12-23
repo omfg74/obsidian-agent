@@ -1,3 +1,4 @@
+import { LINE_RANGE_LIMIT } from "./note-text.ts";
 import { type AgentMode } from "./settings.ts";
 
 export type ContentPart =
@@ -32,14 +33,34 @@ export const TOOLS = [
     type: "function",
     function: {
       name: "read_note",
-      description: "Прочитать текстовый файл хранилища.",
+      description: "Прочитать текстовый файл хранилища. Можно читать по кускам через offset или по диапазону строк startLine/endLine.",
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "Путь от корня хранилища" },
           offset: { type: "number", description: "Смещение в символах. Без него чтение с начала. Если кусок не последний, в ответе указан следующий offset." },
+          startLine: { type: "number", description: "Необязательный номер первой строки с единицы. Вместе с endLine читает только эти строки." },
+          endLine: { type: "number", description: "Необязательный номер последней строки включительно. Без startLine считается с первой." },
         },
         required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_vault",
+      description:
+        "Найти строку по буквальному тексту в заметках хранилища (.md, .markdown, .txt). " +
+        "Регистр не важен. Возвращает путь, номер строки и текст строки. " +
+        "Потом читай нужное место через read_note с startLine и endLine.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Что искать, одной строкой, без регулярных выражений" },
+          path: { type: "string", description: "Необязательная папка или префикс пути, где искать" },
+        },
+        required: ["query"],
       },
     },
   },
@@ -184,9 +205,9 @@ export const TOOLS = [
 export const WEB_TOOLS: ReadonlySet<string> = new Set(["web_search", "fetch_url"]);
 
 const MODE_NAMES: Record<AgentMode, ReadonlySet<string>> = {
-  chat: new Set(["read_note", "list_folder", "view_image", ...WEB_TOOLS]),
-  write: new Set(["read_note", "view_image", "search_replace", "write_note", "append_note", "save_attachment", ...WEB_TOOLS]),
-  delete: new Set(["read_note", "list_folder", "view_image", "delete_note", ...WEB_TOOLS]),
+  chat: new Set(["read_note", "search_vault", "list_folder", "view_image", ...WEB_TOOLS]),
+  write: new Set(["read_note", "search_vault", "view_image", "search_replace", "write_note", "append_note", "save_attachment", ...WEB_TOOLS]),
+  delete: new Set(["read_note", "search_vault", "list_folder", "view_image", "delete_note", ...WEB_TOOLS]),
   all: new Set(TOOLS.map((tool) => tool.function.name)),
 };
 
@@ -212,6 +233,7 @@ export function systemPrompt(activePath: string, mode: AgentMode, web: boolean):
     focusLine(activePath, mode),
     "Картинка во вложении пользователя уже лежит в его сообщении. view_image открывает только картинку из хранилища.",
     "Если read_note начал ответ со строки «фрагмент», эта строка не текст заметки. Следующий кусок читай с указанным offset.",
+    "read_note читает и диапазон строк: startLine и endLine. Ответ начинается строкой «строки a-b из N», за раз не больше " + LINE_RANGE_LIMIT + " строк.",
     readable(mode),
   ];
   if (web) parts.push(webRules(mode));
@@ -237,12 +259,14 @@ function modeRules(mode: AgentMode): string {
     return [
       "Ты агент внутри Obsidian. Режим chat: хранилище только читай.",
       "Смотри файлы, папки и картинки инструментами, не выдумывай их текст. Менять хранилище нельзя.",
+      "Для поиска по хранилищу используй search_vault.",
     ].join("\n");
   }
   if (mode === "write") {
     return [
       "Ты агент внутри Obsidian. Режим write: читай файлы и картинки и правь текст.",
       "Хранилище смотри только инструментами, не выдумывай текст файлов и картинок.",
+      "Ищи по хранилищу через search_vault, затем читай нужный диапазон строк через read_note (startLine, endLine), а не всю заметку целиком.",
       "Картинку из хранилища сначала открой через view_image. Маленькую правку делай через search_replace.",
       "write_note переписывает файл целиком и не создаёт папку. Список папок и создание папок недоступны.",
       "append_note дописывает текст: без heading в конец файла, с heading — в конец этого раздела. Файл он не создаёт.",
@@ -253,6 +277,7 @@ function modeRules(mode: AgentMode): string {
     return [
       "Ты агент внутри Obsidian. Режим delete: читай хранилище и убирай файлы в корзину.",
       "Хранилище смотри только инструментами, не выдумывай текст файлов и картинок.",
+      "Для поиска по хранилищу используй search_vault.",
       "delete_note отправляет файл в корзину, а не стирает. Удаляй только файлы, названные пользователем прямо: папки и .obsidian инструмент не трогает.",
       "Писать и править текст нельзя: write_note, search_replace, append_note и save_attachment недоступны.",
     ].join("\n");
@@ -260,6 +285,7 @@ function modeRules(mode: AgentMode): string {
   return [
     "Ты агент внутри Obsidian. Режим all: можно читать хранилище и менять его.",
     "Хранилище смотри только инструментами, не выдумывай текст файлов и картинок.",
+    "Ищи по хранилищу через search_vault, затем читай нужный диапазон строк через read_note (startLine, endLine), а не всю заметку целиком.",
     "Картинку сначала открой через view_image. Маленькую правку делай через search_replace.",
     "write_note переписывает файл целиком и не создаёт папку. Новую папку создай через create_folder: недостающие родители он создаёт сам.",
     "append_note дописывает текст: без heading в конец файла, с heading — в конец этого раздела. Файл он не создаёт.",

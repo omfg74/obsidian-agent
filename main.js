@@ -537,20 +537,142 @@ function fileTitle(name) {
   return base.slice(0, 80);
 }
 
+// src/note-text.ts
+var NOTE_CHUNK = 1e5;
+var LINE_RANGE_LIMIT = 1e3;
+function sliceLines(text, startLine, endLine) {
+  if (startLine === void 0 && endLine === void 0) return text;
+  const total = text.length === 0 ? 0 : text.split("\n").length;
+  if (startLine !== void 0 && (!Number.isInteger(startLine) || startLine < 1)) throw new Error("startLine \u0434\u043E\u043B\u0436\u0435\u043D \u0431\u044B\u0442\u044C \u0446\u0435\u043B\u044B\u043C \u0447\u0438\u0441\u043B\u043E\u043C \u043E\u0442 1");
+  if (endLine !== void 0 && (!Number.isInteger(endLine) || endLine < 1)) throw new Error("endLine \u0434\u043E\u043B\u0436\u0435\u043D \u0431\u044B\u0442\u044C \u0446\u0435\u043B\u044B\u043C \u0447\u0438\u0441\u043B\u043E\u043C \u043E\u0442 1");
+  if (startLine !== void 0 && endLine !== void 0 && endLine < startLine) throw new Error("endLine \u043C\u0435\u043D\u044C\u0448\u0435 startLine");
+  const from = startLine != null ? startLine : 1;
+  if (from > total) throw new Error("\u0441\u0442\u0440\u043E\u043A\u0430 " + from + " \u0437\u0430 \u043A\u043E\u043D\u0446\u043E\u043C \u0437\u0430\u043C\u0435\u0442\u043A\u0438 (" + total + " \u0441\u0442\u0440\u043E\u043A)");
+  const to = endLine === void 0 ? Math.min(total, from + LINE_RANGE_LIMIT - 1) : Math.min(endLine, total);
+  if (to - from + 1 > LINE_RANGE_LIMIT) throw new Error("\u043D\u0435 \u0431\u043E\u043B\u044C\u0448\u0435 " + LINE_RANGE_LIMIT + " \u0441\u0442\u0440\u043E\u043A \u0437\u0430 \u0440\u0430\u0437");
+  const lines = text.split("\n");
+  return "\u0441\u0442\u0440\u043E\u043A\u0438 " + from + "-" + to + " \u0438\u0437 " + total + "\n" + lines.slice(from - 1, to).join("\n");
+}
+function sliceNote(text, offset) {
+  if (!Number.isInteger(offset) || offset < 0) throw new Error("offset \u0434\u043E\u043B\u0436\u0435\u043D \u0431\u044B\u0442\u044C \u0446\u0435\u043B\u044B\u043C \u0447\u0438\u0441\u043B\u043E\u043C \u043E\u0442 0");
+  if (offset > text.length || offset === text.length && text.length > 0) {
+    throw new Error("offset " + offset + " \u0437\u0430 \u043A\u043E\u043D\u0446\u043E\u043C \u0437\u0430\u043C\u0435\u0442\u043A\u0438 (" + text.length + " \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432)");
+  }
+  const end = Math.min(text.length, offset + NOTE_CHUNK);
+  const slice = text.slice(offset, end);
+  if (offset === 0 && end === text.length) return slice;
+  const next = end < text.length ? " \u0414\u0430\u043B\u044C\u0448\u0435 \u0447\u0438\u0442\u0430\u0439 \u0441 offset " + end + "." : "";
+  return "\u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 " + offset + "-" + end + " \u0438\u0437 " + text.length + "." + next + "\n" + slice;
+}
+function appendNote(text, content, heading) {
+  const block = content.trim();
+  if (!block) throw new Error("\u043D\u0435\u0447\u0435\u0433\u043E \u0434\u043E\u043F\u0438\u0441\u044B\u0432\u0430\u0442\u044C");
+  if (heading === void 0) return appendEnd(text, block);
+  return appendUnder(text, block, headingTitle(heading));
+}
+function headingTitle(raw) {
+  const trimmed = raw.trim();
+  const marked = /^(#{1,6})[ \t]+(.+)$/.exec(trimmed);
+  const title = (marked ? marked[2] : trimmed).replace(/\s+#+\s*$/, "").trim();
+  if (!title) throw new Error("\u043F\u0443\u0441\u0442\u043E\u0439 \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043E\u043A");
+  return title;
+}
+function appendEnd(text, block) {
+  if (text.length === 0) return block + "\n";
+  const base = text.endsWith("\n") ? text : text + "\n";
+  const gap = base.endsWith("\n\n") ? "" : "\n";
+  return base + gap + block + "\n";
+}
+function appendUnder(text, block, title) {
+  const lines = text.split("\n");
+  const hits = headingHits(lines, title);
+  if (hits.length === 0) throw new Error("\u043D\u0435\u0442 \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043A\u0430 " + title);
+  if (hits.length > 1) throw new Error("\u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043A\u043E\u0432 " + title);
+  const hit = hits[0];
+  const end = sectionEnd(lines, hit);
+  const body = lines.slice(hit.index + 1, end).join("\n") + (end < lines.length ? "\n" : "");
+  const nextBody = body.trim().length === 0 ? "\n" + block + "\n" : appendEnd(body, block);
+  let merged = lines.slice(0, hit.index + 1).join("\n") + "\n" + nextBody;
+  const tail = lines.slice(end).join("\n");
+  if (tail.length === 0) return merged;
+  if (!merged.endsWith("\n\n")) merged += "\n";
+  return merged + tail;
+}
+function headingHits(lines, title) {
+  const hits = [];
+  let fence = null;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const marker = fenceMarker(line);
+    if (marker) {
+      fence = fence === marker ? null : fence != null ? fence : marker;
+      continue;
+    }
+    if (fence) continue;
+    const parsed = parseHeading(line);
+    if (parsed && parsed.title === title) hits.push({ index, level: parsed.level });
+  }
+  return hits;
+}
+function sectionEnd(lines, hit) {
+  let fence = null;
+  for (let index = hit.index + 1; index < lines.length; index++) {
+    const line = lines[index];
+    const marker = fenceMarker(line);
+    if (marker) {
+      fence = fence === marker ? null : fence != null ? fence : marker;
+      continue;
+    }
+    if (fence) continue;
+    const parsed = parseHeading(line);
+    if (parsed && parsed.level <= hit.level) return index;
+  }
+  return lines.length;
+}
+function parseHeading(line) {
+  const match = /^(#{1,6})[ \t]+(.+?)\s*$/.exec(line);
+  if (!match) return null;
+  const title = match[2].replace(/\s+#+\s*$/, "").trim();
+  if (!title) return null;
+  return { level: match[1].length, title };
+}
+function fenceMarker(line) {
+  if (line.startsWith("```")) return "```";
+  if (line.startsWith("~~~")) return "~~~";
+  return null;
+}
+
 // src/agent.ts
 var TOOLS = [
   {
     type: "function",
     function: {
       name: "read_note",
-      description: "\u041F\u0440\u043E\u0447\u0438\u0442\u0430\u0442\u044C \u0442\u0435\u043A\u0441\u0442\u043E\u0432\u044B\u0439 \u0444\u0430\u0439\u043B \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0430.",
+      description: "\u041F\u0440\u043E\u0447\u0438\u0442\u0430\u0442\u044C \u0442\u0435\u043A\u0441\u0442\u043E\u0432\u044B\u0439 \u0444\u0430\u0439\u043B \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0430. \u041C\u043E\u0436\u043D\u043E \u0447\u0438\u0442\u0430\u0442\u044C \u043F\u043E \u043A\u0443\u0441\u043A\u0430\u043C \u0447\u0435\u0440\u0435\u0437 offset \u0438\u043B\u0438 \u043F\u043E \u0434\u0438\u0430\u043F\u0430\u0437\u043E\u043D\u0443 \u0441\u0442\u0440\u043E\u043A startLine/endLine.",
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "\u041F\u0443\u0442\u044C \u043E\u0442 \u043A\u043E\u0440\u043D\u044F \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0430" },
-          offset: { type: "number", description: "\u0421\u043C\u0435\u0449\u0435\u043D\u0438\u0435 \u0432 \u0441\u0438\u043C\u0432\u043E\u043B\u0430\u0445. \u0411\u0435\u0437 \u043D\u0435\u0433\u043E \u0447\u0442\u0435\u043D\u0438\u0435 \u0441 \u043D\u0430\u0447\u0430\u043B\u0430. \u0415\u0441\u043B\u0438 \u043A\u0443\u0441\u043E\u043A \u043D\u0435 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439, \u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u0443\u043A\u0430\u0437\u0430\u043D \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 offset." }
+          offset: { type: "number", description: "\u0421\u043C\u0435\u0449\u0435\u043D\u0438\u0435 \u0432 \u0441\u0438\u043C\u0432\u043E\u043B\u0430\u0445. \u0411\u0435\u0437 \u043D\u0435\u0433\u043E \u0447\u0442\u0435\u043D\u0438\u0435 \u0441 \u043D\u0430\u0447\u0430\u043B\u0430. \u0415\u0441\u043B\u0438 \u043A\u0443\u0441\u043E\u043A \u043D\u0435 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0439, \u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u0443\u043A\u0430\u0437\u0430\u043D \u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 offset." },
+          startLine: { type: "number", description: "\u041D\u0435\u043E\u0431\u044F\u0437\u0430\u0442\u0435\u043B\u044C\u043D\u044B\u0439 \u043D\u043E\u043C\u0435\u0440 \u043F\u0435\u0440\u0432\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u0438 \u0441 \u0435\u0434\u0438\u043D\u0438\u0446\u044B. \u0412\u043C\u0435\u0441\u0442\u0435 \u0441 endLine \u0447\u0438\u0442\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u044D\u0442\u0438 \u0441\u0442\u0440\u043E\u043A\u0438." },
+          endLine: { type: "number", description: "\u041D\u0435\u043E\u0431\u044F\u0437\u0430\u0442\u0435\u043B\u044C\u043D\u044B\u0439 \u043D\u043E\u043C\u0435\u0440 \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0435\u0439 \u0441\u0442\u0440\u043E\u043A\u0438 \u0432\u043A\u043B\u044E\u0447\u0438\u0442\u0435\u043B\u044C\u043D\u043E. \u0411\u0435\u0437 startLine \u0441\u0447\u0438\u0442\u0430\u0435\u0442\u0441\u044F \u0441 \u043F\u0435\u0440\u0432\u043E\u0439." }
         },
         required: ["path"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_vault",
+      description: "\u041D\u0430\u0439\u0442\u0438 \u0441\u0442\u0440\u043E\u043A\u0443 \u043F\u043E \u0431\u0443\u043A\u0432\u0430\u043B\u044C\u043D\u043E\u043C\u0443 \u0442\u0435\u043A\u0441\u0442\u0443 \u0432 \u0437\u0430\u043C\u0435\u0442\u043A\u0430\u0445 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0430 (.md, .markdown, .txt). \u0420\u0435\u0433\u0438\u0441\u0442\u0440 \u043D\u0435 \u0432\u0430\u0436\u0435\u043D. \u0412\u043E\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u043F\u0443\u0442\u044C, \u043D\u043E\u043C\u0435\u0440 \u0441\u0442\u0440\u043E\u043A\u0438 \u0438 \u0442\u0435\u043A\u0441\u0442 \u0441\u0442\u0440\u043E\u043A\u0438. \u041F\u043E\u0442\u043E\u043C \u0447\u0438\u0442\u0430\u0439 \u043D\u0443\u0436\u043D\u043E\u0435 \u043C\u0435\u0441\u0442\u043E \u0447\u0435\u0440\u0435\u0437 read_note \u0441 startLine \u0438 endLine.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "\u0427\u0442\u043E \u0438\u0441\u043A\u0430\u0442\u044C, \u043E\u0434\u043D\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u043E\u0439, \u0431\u0435\u0437 \u0440\u0435\u0433\u0443\u043B\u044F\u0440\u043D\u044B\u0445 \u0432\u044B\u0440\u0430\u0436\u0435\u043D\u0438\u0439" },
+          path: { type: "string", description: "\u041D\u0435\u043E\u0431\u044F\u0437\u0430\u0442\u0435\u043B\u044C\u043D\u0430\u044F \u043F\u0430\u043F\u043A\u0430 \u0438\u043B\u0438 \u043F\u0440\u0435\u0444\u0438\u043A\u0441 \u043F\u0443\u0442\u0438, \u0433\u0434\u0435 \u0438\u0441\u043A\u0430\u0442\u044C" }
+        },
+        required: ["query"]
       }
     }
   },
@@ -693,9 +815,9 @@ var TOOLS = [
 ];
 var WEB_TOOLS = /* @__PURE__ */ new Set(["web_search", "fetch_url"]);
 var MODE_NAMES = {
-  chat: /* @__PURE__ */ new Set(["read_note", "list_folder", "view_image", ...WEB_TOOLS]),
-  write: /* @__PURE__ */ new Set(["read_note", "view_image", "search_replace", "write_note", "append_note", "save_attachment", ...WEB_TOOLS]),
-  delete: /* @__PURE__ */ new Set(["read_note", "list_folder", "view_image", "delete_note", ...WEB_TOOLS]),
+  chat: /* @__PURE__ */ new Set(["read_note", "search_vault", "list_folder", "view_image", ...WEB_TOOLS]),
+  write: /* @__PURE__ */ new Set(["read_note", "search_vault", "view_image", "search_replace", "write_note", "append_note", "save_attachment", ...WEB_TOOLS]),
+  delete: /* @__PURE__ */ new Set(["read_note", "search_vault", "list_folder", "view_image", "delete_note", ...WEB_TOOLS]),
   all: new Set(TOOLS.map((tool) => tool.function.name))
 };
 function toolsForMode(mode) {
@@ -717,6 +839,7 @@ function systemPrompt(activePath, mode, web) {
     focusLine(activePath, mode),
     "\u041A\u0430\u0440\u0442\u0438\u043D\u043A\u0430 \u0432\u043E \u0432\u043B\u043E\u0436\u0435\u043D\u0438\u0438 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u044F \u0443\u0436\u0435 \u043B\u0435\u0436\u0438\u0442 \u0432 \u0435\u0433\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0438. view_image \u043E\u0442\u043A\u0440\u044B\u0432\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0443 \u0438\u0437 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0430.",
     "\u0415\u0441\u043B\u0438 read_note \u043D\u0430\u0447\u0430\u043B \u043E\u0442\u0432\u0435\u0442 \u0441\u043E \u0441\u0442\u0440\u043E\u043A\u0438 \xAB\u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442\xBB, \u044D\u0442\u0430 \u0441\u0442\u0440\u043E\u043A\u0430 \u043D\u0435 \u0442\u0435\u043A\u0441\u0442 \u0437\u0430\u043C\u0435\u0442\u043A\u0438. \u0421\u043B\u0435\u0434\u0443\u044E\u0449\u0438\u0439 \u043A\u0443\u0441\u043E\u043A \u0447\u0438\u0442\u0430\u0439 \u0441 \u0443\u043A\u0430\u0437\u0430\u043D\u043D\u044B\u043C offset.",
+    "read_note \u0447\u0438\u0442\u0430\u0435\u0442 \u0438 \u0434\u0438\u0430\u043F\u0430\u0437\u043E\u043D \u0441\u0442\u0440\u043E\u043A: startLine \u0438 endLine. \u041E\u0442\u0432\u0435\u0442 \u043D\u0430\u0447\u0438\u043D\u0430\u0435\u0442\u0441\u044F \u0441\u0442\u0440\u043E\u043A\u043E\u0439 \xAB\u0441\u0442\u0440\u043E\u043A\u0438 a-b \u0438\u0437 N\xBB, \u0437\u0430 \u0440\u0430\u0437 \u043D\u0435 \u0431\u043E\u043B\u044C\u0448\u0435 " + LINE_RANGE_LIMIT + " \u0441\u0442\u0440\u043E\u043A.",
     readable(mode)
   ];
   if (web) parts.push(webRules(mode));
@@ -738,13 +861,15 @@ function modeRules(mode) {
   if (mode === "chat") {
     return [
       "\u0422\u044B \u0430\u0433\u0435\u043D\u0442 \u0432\u043D\u0443\u0442\u0440\u0438 Obsidian. \u0420\u0435\u0436\u0438\u043C chat: \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435 \u0442\u043E\u043B\u044C\u043A\u043E \u0447\u0438\u0442\u0430\u0439.",
-      "\u0421\u043C\u043E\u0442\u0440\u0438 \u0444\u0430\u0439\u043B\u044B, \u043F\u0430\u043F\u043A\u0438 \u0438 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430\u043C\u0438, \u043D\u0435 \u0432\u044B\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u0438\u0445 \u0442\u0435\u043A\u0441\u0442. \u041C\u0435\u043D\u044F\u0442\u044C \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435 \u043D\u0435\u043B\u044C\u0437\u044F."
+      "\u0421\u043C\u043E\u0442\u0440\u0438 \u0444\u0430\u0439\u043B\u044B, \u043F\u0430\u043F\u043A\u0438 \u0438 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430\u043C\u0438, \u043D\u0435 \u0432\u044B\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u0438\u0445 \u0442\u0435\u043A\u0441\u0442. \u041C\u0435\u043D\u044F\u0442\u044C \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435 \u043D\u0435\u043B\u044C\u0437\u044F.",
+      "\u0414\u043B\u044F \u043F\u043E\u0438\u0441\u043A\u0430 \u043F\u043E \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0443 \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0439 search_vault."
     ].join("\n");
   }
   if (mode === "write") {
     return [
       "\u0422\u044B \u0430\u0433\u0435\u043D\u0442 \u0432\u043D\u0443\u0442\u0440\u0438 Obsidian. \u0420\u0435\u0436\u0438\u043C write: \u0447\u0438\u0442\u0430\u0439 \u0444\u0430\u0439\u043B\u044B \u0438 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u0438 \u043F\u0440\u0430\u0432\u044C \u0442\u0435\u043A\u0441\u0442.",
       "\u0425\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435 \u0441\u043C\u043E\u0442\u0440\u0438 \u0442\u043E\u043B\u044C\u043A\u043E \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430\u043C\u0438, \u043D\u0435 \u0432\u044B\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u0442\u0435\u043A\u0441\u0442 \u0444\u0430\u0439\u043B\u043E\u0432 \u0438 \u043A\u0430\u0440\u0442\u0438\u043D\u043E\u043A.",
+      "\u0418\u0449\u0438 \u043F\u043E \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0443 \u0447\u0435\u0440\u0435\u0437 search_vault, \u0437\u0430\u0442\u0435\u043C \u0447\u0438\u0442\u0430\u0439 \u043D\u0443\u0436\u043D\u044B\u0439 \u0434\u0438\u0430\u043F\u0430\u0437\u043E\u043D \u0441\u0442\u0440\u043E\u043A \u0447\u0435\u0440\u0435\u0437 read_note (startLine, endLine), \u0430 \u043D\u0435 \u0432\u0441\u044E \u0437\u0430\u043C\u0435\u0442\u043A\u0443 \u0446\u0435\u043B\u0438\u043A\u043E\u043C.",
       "\u041A\u0430\u0440\u0442\u0438\u043D\u043A\u0443 \u0438\u0437 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0430 \u0441\u043D\u0430\u0447\u0430\u043B\u0430 \u043E\u0442\u043A\u0440\u043E\u0439 \u0447\u0435\u0440\u0435\u0437 view_image. \u041C\u0430\u043B\u0435\u043D\u044C\u043A\u0443\u044E \u043F\u0440\u0430\u0432\u043A\u0443 \u0434\u0435\u043B\u0430\u0439 \u0447\u0435\u0440\u0435\u0437 search_replace.",
       "write_note \u043F\u0435\u0440\u0435\u043F\u0438\u0441\u044B\u0432\u0430\u0435\u0442 \u0444\u0430\u0439\u043B \u0446\u0435\u043B\u0438\u043A\u043E\u043C \u0438 \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u0451\u0442 \u043F\u0430\u043F\u043A\u0443. \u0421\u043F\u0438\u0441\u043E\u043A \u043F\u0430\u043F\u043E\u043A \u0438 \u0441\u043E\u0437\u0434\u0430\u043D\u0438\u0435 \u043F\u0430\u043F\u043E\u043A \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B.",
       "append_note \u0434\u043E\u043F\u0438\u0441\u044B\u0432\u0430\u0435\u0442 \u0442\u0435\u043A\u0441\u0442: \u0431\u0435\u0437 heading \u0432 \u043A\u043E\u043D\u0435\u0446 \u0444\u0430\u0439\u043B\u0430, \u0441 heading \u2014 \u0432 \u043A\u043E\u043D\u0435\u0446 \u044D\u0442\u043E\u0433\u043E \u0440\u0430\u0437\u0434\u0435\u043B\u0430. \u0424\u0430\u0439\u043B \u043E\u043D \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u0451\u0442.",
@@ -755,6 +880,7 @@ function modeRules(mode) {
     return [
       "\u0422\u044B \u0430\u0433\u0435\u043D\u0442 \u0432\u043D\u0443\u0442\u0440\u0438 Obsidian. \u0420\u0435\u0436\u0438\u043C delete: \u0447\u0438\u0442\u0430\u0439 \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435 \u0438 \u0443\u0431\u0438\u0440\u0430\u0439 \u0444\u0430\u0439\u043B\u044B \u0432 \u043A\u043E\u0440\u0437\u0438\u043D\u0443.",
       "\u0425\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435 \u0441\u043C\u043E\u0442\u0440\u0438 \u0442\u043E\u043B\u044C\u043A\u043E \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430\u043C\u0438, \u043D\u0435 \u0432\u044B\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u0442\u0435\u043A\u0441\u0442 \u0444\u0430\u0439\u043B\u043E\u0432 \u0438 \u043A\u0430\u0440\u0442\u0438\u043D\u043E\u043A.",
+      "\u0414\u043B\u044F \u043F\u043E\u0438\u0441\u043A\u0430 \u043F\u043E \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0443 \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0439 search_vault.",
       "delete_note \u043E\u0442\u043F\u0440\u0430\u0432\u043B\u044F\u0435\u0442 \u0444\u0430\u0439\u043B \u0432 \u043A\u043E\u0440\u0437\u0438\u043D\u0443, \u0430 \u043D\u0435 \u0441\u0442\u0438\u0440\u0430\u0435\u0442. \u0423\u0434\u0430\u043B\u044F\u0439 \u0442\u043E\u043B\u044C\u043A\u043E \u0444\u0430\u0439\u043B\u044B, \u043D\u0430\u0437\u0432\u0430\u043D\u043D\u044B\u0435 \u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u0435\u043B\u0435\u043C \u043F\u0440\u044F\u043C\u043E: \u043F\u0430\u043F\u043A\u0438 \u0438 .obsidian \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442 \u043D\u0435 \u0442\u0440\u043E\u0433\u0430\u0435\u0442.",
       "\u041F\u0438\u0441\u0430\u0442\u044C \u0438 \u043F\u0440\u0430\u0432\u0438\u0442\u044C \u0442\u0435\u043A\u0441\u0442 \u043D\u0435\u043B\u044C\u0437\u044F: write_note, search_replace, append_note \u0438 save_attachment \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B."
     ].join("\n");
@@ -762,6 +888,7 @@ function modeRules(mode) {
   return [
     "\u0422\u044B \u0430\u0433\u0435\u043D\u0442 \u0432\u043D\u0443\u0442\u0440\u0438 Obsidian. \u0420\u0435\u0436\u0438\u043C all: \u043C\u043E\u0436\u043D\u043E \u0447\u0438\u0442\u0430\u0442\u044C \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435 \u0438 \u043C\u0435\u043D\u044F\u0442\u044C \u0435\u0433\u043E.",
     "\u0425\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0435 \u0441\u043C\u043E\u0442\u0440\u0438 \u0442\u043E\u043B\u044C\u043A\u043E \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0430\u043C\u0438, \u043D\u0435 \u0432\u044B\u0434\u0443\u043C\u044B\u0432\u0430\u0439 \u0442\u0435\u043A\u0441\u0442 \u0444\u0430\u0439\u043B\u043E\u0432 \u0438 \u043A\u0430\u0440\u0442\u0438\u043D\u043E\u043A.",
+    "\u0418\u0449\u0438 \u043F\u043E \u0445\u0440\u0430\u043D\u0438\u043B\u0438\u0449\u0443 \u0447\u0435\u0440\u0435\u0437 search_vault, \u0437\u0430\u0442\u0435\u043C \u0447\u0438\u0442\u0430\u0439 \u043D\u0443\u0436\u043D\u044B\u0439 \u0434\u0438\u0430\u043F\u0430\u0437\u043E\u043D \u0441\u0442\u0440\u043E\u043A \u0447\u0435\u0440\u0435\u0437 read_note (startLine, endLine), \u0430 \u043D\u0435 \u0432\u0441\u044E \u0437\u0430\u043C\u0435\u0442\u043A\u0443 \u0446\u0435\u043B\u0438\u043A\u043E\u043C.",
     "\u041A\u0430\u0440\u0442\u0438\u043D\u043A\u0443 \u0441\u043D\u0430\u0447\u0430\u043B\u0430 \u043E\u0442\u043A\u0440\u043E\u0439 \u0447\u0435\u0440\u0435\u0437 view_image. \u041C\u0430\u043B\u0435\u043D\u044C\u043A\u0443\u044E \u043F\u0440\u0430\u0432\u043A\u0443 \u0434\u0435\u043B\u0430\u0439 \u0447\u0435\u0440\u0435\u0437 search_replace.",
     "write_note \u043F\u0435\u0440\u0435\u043F\u0438\u0441\u044B\u0432\u0430\u0435\u0442 \u0444\u0430\u0439\u043B \u0446\u0435\u043B\u0438\u043A\u043E\u043C \u0438 \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u0451\u0442 \u043F\u0430\u043F\u043A\u0443. \u041D\u043E\u0432\u0443\u044E \u043F\u0430\u043F\u043A\u0443 \u0441\u043E\u0437\u0434\u0430\u0439 \u0447\u0435\u0440\u0435\u0437 create_folder: \u043D\u0435\u0434\u043E\u0441\u0442\u0430\u044E\u0449\u0438\u0435 \u0440\u043E\u0434\u0438\u0442\u0435\u043B\u0438 \u043E\u043D \u0441\u043E\u0437\u0434\u0430\u0451\u0442 \u0441\u0430\u043C.",
     "append_note \u0434\u043E\u043F\u0438\u0441\u044B\u0432\u0430\u0435\u0442 \u0442\u0435\u043A\u0441\u0442: \u0431\u0435\u0437 heading \u0432 \u043A\u043E\u043D\u0435\u0446 \u0444\u0430\u0439\u043B\u0430, \u0441 heading \u2014 \u0432 \u043A\u043E\u043D\u0435\u0446 \u044D\u0442\u043E\u0433\u043E \u0440\u0430\u0437\u0434\u0435\u043B\u0430. \u0424\u0430\u0439\u043B \u043E\u043D \u043D\u0435 \u0441\u043E\u0437\u0434\u0430\u0451\u0442.",
@@ -1886,97 +2013,6 @@ async function writeOpenNote(editors, store, content) {
   if (await store.read() !== content) throw new Error("\u0444\u0430\u0439\u043B \u043D\u0435 \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u043B\u0441\u044F");
 }
 
-// src/note-text.ts
-var NOTE_CHUNK = 1e5;
-function sliceNote(text, offset) {
-  if (!Number.isInteger(offset) || offset < 0) throw new Error("offset \u0434\u043E\u043B\u0436\u0435\u043D \u0431\u044B\u0442\u044C \u0446\u0435\u043B\u044B\u043C \u0447\u0438\u0441\u043B\u043E\u043C \u043E\u0442 0");
-  if (offset > text.length || offset === text.length && text.length > 0) {
-    throw new Error("offset " + offset + " \u0437\u0430 \u043A\u043E\u043D\u0446\u043E\u043C \u0437\u0430\u043C\u0435\u0442\u043A\u0438 (" + text.length + " \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432)");
-  }
-  const end = Math.min(text.length, offset + NOTE_CHUNK);
-  const slice = text.slice(offset, end);
-  if (offset === 0 && end === text.length) return slice;
-  const next = end < text.length ? " \u0414\u0430\u043B\u044C\u0448\u0435 \u0447\u0438\u0442\u0430\u0439 \u0441 offset " + end + "." : "";
-  return "\u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 " + offset + "-" + end + " \u0438\u0437 " + text.length + "." + next + "\n" + slice;
-}
-function appendNote(text, content, heading) {
-  const block = content.trim();
-  if (!block) throw new Error("\u043D\u0435\u0447\u0435\u0433\u043E \u0434\u043E\u043F\u0438\u0441\u044B\u0432\u0430\u0442\u044C");
-  if (heading === void 0) return appendEnd(text, block);
-  return appendUnder(text, block, headingTitle(heading));
-}
-function headingTitle(raw) {
-  const trimmed = raw.trim();
-  const marked = /^(#{1,6})[ \t]+(.+)$/.exec(trimmed);
-  const title = (marked ? marked[2] : trimmed).replace(/\s+#+\s*$/, "").trim();
-  if (!title) throw new Error("\u043F\u0443\u0441\u0442\u043E\u0439 \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043E\u043A");
-  return title;
-}
-function appendEnd(text, block) {
-  if (text.length === 0) return block + "\n";
-  const base = text.endsWith("\n") ? text : text + "\n";
-  const gap = base.endsWith("\n\n") ? "" : "\n";
-  return base + gap + block + "\n";
-}
-function appendUnder(text, block, title) {
-  const lines = text.split("\n");
-  const hits = headingHits(lines, title);
-  if (hits.length === 0) throw new Error("\u043D\u0435\u0442 \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043A\u0430 " + title);
-  if (hits.length > 1) throw new Error("\u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0437\u0430\u0433\u043E\u043B\u043E\u0432\u043A\u043E\u0432 " + title);
-  const hit = hits[0];
-  const end = sectionEnd(lines, hit);
-  const body = lines.slice(hit.index + 1, end).join("\n") + (end < lines.length ? "\n" : "");
-  const nextBody = body.trim().length === 0 ? "\n" + block + "\n" : appendEnd(body, block);
-  let merged = lines.slice(0, hit.index + 1).join("\n") + "\n" + nextBody;
-  const tail = lines.slice(end).join("\n");
-  if (tail.length === 0) return merged;
-  if (!merged.endsWith("\n\n")) merged += "\n";
-  return merged + tail;
-}
-function headingHits(lines, title) {
-  const hits = [];
-  let fence = null;
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    const marker = fenceMarker(line);
-    if (marker) {
-      fence = fence === marker ? null : fence != null ? fence : marker;
-      continue;
-    }
-    if (fence) continue;
-    const parsed = parseHeading(line);
-    if (parsed && parsed.title === title) hits.push({ index, level: parsed.level });
-  }
-  return hits;
-}
-function sectionEnd(lines, hit) {
-  let fence = null;
-  for (let index = hit.index + 1; index < lines.length; index++) {
-    const line = lines[index];
-    const marker = fenceMarker(line);
-    if (marker) {
-      fence = fence === marker ? null : fence != null ? fence : marker;
-      continue;
-    }
-    if (fence) continue;
-    const parsed = parseHeading(line);
-    if (parsed && parsed.level <= hit.level) return index;
-  }
-  return lines.length;
-}
-function parseHeading(line) {
-  const match = /^(#{1,6})[ \t]+(.+?)\s*$/.exec(line);
-  if (!match) return null;
-  const title = match[2].replace(/\s+#+\s*$/, "").trim();
-  if (!title) return null;
-  return { level: match[1].length, title };
-}
-function fenceMarker(line) {
-  if (line.startsWith("```")) return "```";
-  if (line.startsWith("~~~")) return "~~~";
-  return null;
-}
-
 // src/replace.ts
 function replaceOnce(text, oldStr, newStr) {
   if (oldStr === "") throw new Error("\u043F\u0443\u0441\u0442\u043E\u0439 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0434\u043B\u044F \u0437\u0430\u043C\u0435\u043D\u044B");
@@ -1987,10 +2023,92 @@ function replaceOnce(text, oldStr, newStr) {
   return text.slice(0, first) + newStr + text.slice(first + oldStr.length);
 }
 
+// src/search.ts
+var SEARCH_MATCH_LIMIT = 50;
+var SEARCH_OUTPUT_LIMIT = 6e3;
+var SEARCH_LINE_LIMIT = 200;
+var SEARCH_QUERY_LIMIT = 200;
+var SEARCH_EXTENSIONS = /* @__PURE__ */ new Set(["md", "markdown", "txt"]);
+function clip(text, limit) {
+  if (text.length <= limit) return text;
+  let end = limit;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 55296 && code <= 56319) end--;
+  return text.slice(0, end);
+}
+function searchArgs(args) {
+  const raw = args.query;
+  if (typeof raw !== "string") throw new Error("search_vault: query \u0434\u043E\u043B\u0436\u0435\u043D \u0431\u044B\u0442\u044C \u0441\u0442\u0440\u043E\u043A\u043E\u0439");
+  const query = raw.trim();
+  if (!query) throw new Error("search_vault: \u043F\u0443\u0441\u0442\u043E\u0439 \u0437\u0430\u043F\u0440\u043E\u0441");
+  if (/[\n\r]/.test(query)) throw new Error("search_vault: \u043F\u043E\u0438\u0441\u043A \u0438\u0434\u0451\u0442 \u043F\u043E\u0441\u0442\u0440\u043E\u0447\u043D\u043E, \u0437\u0430\u043F\u0440\u043E\u0441 \u0434\u043E\u043B\u0436\u0435\u043D \u0431\u044B\u0442\u044C \u043E\u0434\u043D\u043E\u0439 \u0441\u0442\u0440\u043E\u043A\u043E\u0439");
+  if (query.length > SEARCH_QUERY_LIMIT) throw new Error("search_vault: \u0437\u0430\u043F\u0440\u043E\u0441 \u0434\u043B\u0438\u043D\u043D\u0435\u0435 " + SEARCH_QUERY_LIMIT + " \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432");
+  let path = "";
+  if (Object.prototype.hasOwnProperty.call(args, "path") && args.path !== void 0) {
+    const rawPath = args.path;
+    if (typeof rawPath !== "string") throw new Error("search_vault: path \u0434\u043E\u043B\u0436\u0435\u043D \u0431\u044B\u0442\u044C \u0441\u0442\u0440\u043E\u043A\u043E\u0439");
+    path = rawPath.trim().split("/").filter((part) => part !== "").join("/");
+    if (path === ".obsidian" || path.startsWith(".obsidian/")) throw new Error("\u043F\u0430\u043F\u043A\u0443 .obsidian \u043D\u0435 \u0447\u0438\u0442\u0430\u044E");
+    if (path.split("/").some((part) => part.startsWith("."))) throw new Error("\u0442\u0430\u043A\u043E\u0439 \u043F\u0443\u0442\u044C \u0447\u0438\u0442\u0430\u0442\u044C \u043D\u0435\u043B\u044C\u0437\u044F");
+  }
+  return { query, path };
+}
+function searchablePath(path, prefix = "") {
+  if (!path) return false;
+  if (path.split("/").some((part) => part.startsWith("."))) return false;
+  const last = path.slice(path.lastIndexOf("/") + 1);
+  const dot = last.lastIndexOf(".");
+  if (dot < 0) return false;
+  if (!SEARCH_EXTENSIONS.has(last.slice(dot + 1).toLowerCase())) return false;
+  if (!prefix) return true;
+  return path === prefix || path.startsWith(prefix + "/");
+}
+function searchInText(path, text, query, limit) {
+  const cap = limit <= 0 ? SEARCH_MATCH_LIMIT : limit;
+  const needle = query.toLowerCase();
+  const lines = text.split("\n");
+  const hits = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (line.toLowerCase().indexOf(needle) < 0) continue;
+    if (hits.length >= cap) return { hits, truncated: true };
+    const snippet = line.replace(/\s+/g, " ").trim();
+    hits.push({ path, line: index + 1, text: snippet.length > SEARCH_LINE_LIMIT ? clip(snippet, SEARCH_LINE_LIMIT) + "\u2026" : snippet });
+  }
+  return { hits, truncated: false };
+}
+function formatSearchHits(query, result) {
+  const { hits, truncated, unreadable } = result;
+  if (hits.length === 0) {
+    const empty = "\u043D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E: " + query;
+    return unreadable ? empty + "\n(\u043D\u0435 \u0447\u0438\u0442\u0430\u043B\u0441\u044F " + unreadable + " \u0444\u0430\u0439\u043B\u043E\u0432)" : empty;
+  }
+  const lines = [];
+  let total = 0;
+  let cut = truncated;
+  for (const hit of hits) {
+    const line = hit.path + ":" + hit.line + ": " + hit.text;
+    const extra = lines.length === 0 ? line.length : line.length + 1;
+    if (total + extra > SEARCH_OUTPUT_LIMIT) {
+      if (lines.length === 0) lines.push(clip(line, SEARCH_OUTPUT_LIMIT - 1) + "\u2026");
+      cut = true;
+      break;
+    }
+    lines.push(line);
+    total += extra;
+  }
+  if (cut) {
+    const shown = lines.length;
+    lines.push("(\u043E\u0431\u0440\u0435\u0437\u0430\u043D\u043E: \u043F\u043E\u043A\u0430\u0437\u0430\u043D\u044B " + shown + " \u0441\u043E\u0432\u043F\u0430\u0434\u0435\u043D\u0438\u0439)");
+  }
+  if (unreadable) lines.push("(\u043D\u0435 \u0447\u0438\u0442\u0430\u043B\u0441\u044F " + unreadable + " \u0444\u0430\u0439\u043B\u043E\u0432)");
+  return lines.join("\n");
+}
+
 // src/web.ts
 var SEARCH_ENDPOINT = "https://html.duckduckgo.com/html/?q=";
 var SEARCH_LIMIT = 8;
-var SEARCH_OUTPUT_LIMIT = 6e3;
+var SEARCH_OUTPUT_LIMIT2 = 6e3;
 var QUERY_LIMIT = 400;
 var FETCH_TEXT_LIMIT = 4e4;
 var SEARCH_MARK = "result__a";
@@ -2108,7 +2226,7 @@ function formatSearchResults(results) {
   for (let index = 0; index < results.length && index < SEARCH_LIMIT; index++) {
     const item = results[index];
     const block = "[" + (index + 1) + "] " + item.title + "\n" + item.url + (item.snippet ? "\n" + item.snippet : "");
-    if (size + block.length > SEARCH_OUTPUT_LIMIT && blocks.length > 0) {
+    if (size + block.length > SEARCH_OUTPUT_LIMIT2 && blocks.length > 0) {
       blocks.push("(\u043E\u0431\u0440\u0435\u0437\u0430\u043D\u043E: \u043F\u043E\u043A\u0430\u0437\u0430\u043D\u043E " + blocks.length + " \u0438\u0437 " + results.length + " \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u043E\u0432)");
       return blocks.join("\n\n");
     }
@@ -2179,6 +2297,15 @@ function noteOffset(args) {
   const value = args.offset;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw new Error("offset \u0434\u043E\u043B\u0436\u0435\u043D \u0431\u044B\u0442\u044C \u0446\u0435\u043B\u044B\u043C \u0447\u0438\u0441\u043B\u043E\u043C \u043E\u0442 0");
   return value;
+}
+function lineNumber(args, key) {
+  if (!Object.prototype.hasOwnProperty.call(args, key) || args[key] === void 0) return void 0;
+  const value = args[key];
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new Error(key + " \u0434\u043E\u043B\u0436\u0435\u043D \u0431\u044B\u0442\u044C \u0446\u0435\u043B\u044B\u043C \u0447\u0438\u0441\u043B\u043E\u043C \u043E\u0442 1");
+  return value;
+}
+function hasOffsetArg(args) {
+  return Object.prototype.hasOwnProperty.call(args, "offset") && args.offset !== void 0;
 }
 function newFilePath(raw) {
   const path = raw.trim().replace(/^\/+/, "");
@@ -2269,9 +2396,17 @@ async function dispatchTool(fs, name, args, web, attachments) {
     return { text: await createFolder(fs, str(args, "path")) };
   }
   if (name === "read_note") {
+    const startLine = lineNumber(args, "startLine");
+    const endLine = lineNumber(args, "endLine");
+    const ranged = startLine !== void 0 || endLine !== void 0;
+    if (ranged && hasOffsetArg(args)) throw new Error("offset \u0438 startLine \u0432\u043C\u0435\u0441\u0442\u0435 \u043D\u0435 \u0443\u043A\u0430\u0437\u044B\u0432\u0430\u044E\u0442\u0441\u044F");
+    const offset = noteOffset(args);
     const path = await resolvePath(fs, str(args, "path"));
     const text = await fs.read(path);
-    return { text: sliceNote(text, noteOffset(args)) };
+    return { text: ranged ? sliceLines(text, startLine, endLine) : sliceNote(text, offset) };
+  }
+  if (name === "search_vault") {
+    return { text: await vaultSearch(fs, args) };
   }
   if (name === "view_image") {
     const path = await resolvePath(fs, str(args, "path"));
@@ -2311,6 +2446,36 @@ async function dispatchTool(fs, name, args, web, attachments) {
     return { text: "\u043E\u0442\u043F\u0440\u0430\u0432\u0438\u043B \u0432 \u043A\u043E\u0440\u0437\u0438\u043D\u0443 " + path };
   }
   throw new Error("\u043D\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u0439 \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442 " + name);
+}
+async function vaultSearch(fs, args) {
+  const { query, path } = searchArgs(args);
+  const files = (await fs.files()).filter((file) => searchablePath(file, path)).sort((a, b) => a.localeCompare(b));
+  const hits = [];
+  let truncated = false;
+  let unreadable = 0;
+  let index = 0;
+  for (; index < files.length; index++) {
+    if (hits.length >= SEARCH_MATCH_LIMIT) break;
+    let text;
+    try {
+      text = await fs.read(files[index]);
+    } catch (e) {
+      unreadable++;
+      continue;
+    }
+    const found = searchInText(files[index], text, query, SEARCH_MATCH_LIMIT - hits.length);
+    hits.push(...found.hits);
+    if (found.truncated) {
+      truncated = true;
+      index++;
+      break;
+    }
+  }
+  if (files.length > 0 && unreadable === files.length) {
+    throw new Error("search_vault: \u043D\u0435 \u043F\u0440\u043E\u0447\u0438\u0442\u0430\u043B \u043D\u0438 \u043E\u0434\u0438\u043D \u0438\u0437 " + files.length + " \u0444\u0430\u0439\u043B\u043E\u0432");
+  }
+  if (index < files.length && hits.length >= SEARCH_MATCH_LIMIT) truncated = true;
+  return formatSearchHits(query, { hits, truncated, unreadable });
 }
 async function webSearch(web, args) {
   const query = searchQuery(args);
@@ -2795,6 +2960,9 @@ var AgentPlugin = class extends import_obsidian.Plugin {
       async findMany(name) {
         const base = name.split("/").pop() || name;
         return app.vault.getFiles().filter((file) => file.path === name || file.path.endsWith("/" + name) || file.name === base).map((file) => file.path);
+      },
+      async files() {
+        return app.vault.getFiles().map((file) => file.path);
       },
       async read(path) {
         const file = app.vault.getAbstractFileByPath(path);
@@ -3677,12 +3845,12 @@ function dragHasFiles(event) {
   return Array.from(types).includes("Files");
 }
 async function clipboardFiles() {
-  const clip = navigator.clipboard;
-  if (!clip) throw new Error("\u0431\u0443\u0444\u0435\u0440 \u043E\u0431\u043C\u0435\u043D\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D");
+  const clip2 = navigator.clipboard;
+  if (!clip2) throw new Error("\u0431\u0443\u0444\u0435\u0440 \u043E\u0431\u043C\u0435\u043D\u0430 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D");
   let files = [];
-  if (typeof clip.read === "function") {
+  if (typeof clip2.read === "function") {
     try {
-      for (const item of await clip.read()) {
+      for (const item of await clip2.read()) {
         const type = item.types.find((entry) => entry.startsWith("image/"));
         if (!type) continue;
         const blob = await item.getType(type);
@@ -3693,7 +3861,7 @@ async function clipboardFiles() {
     }
   }
   if (files.length > 0) return files;
-  const text = typeof clip.readText === "function" ? await clip.readText().catch(() => "") : "";
+  const text = typeof clip2.readText === "function" ? await clip2.readText().catch(() => "") : "";
   if (text.trim()) return [new File([text], "\u0431\u0443\u0444\u0435\u0440.txt", { type: "text/plain" })];
   throw new Error("\u0432 \u0431\u0443\u0444\u0435\u0440\u0435 \u043D\u0435\u0442 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u0438\u043B\u0438 \u0442\u0435\u043A\u0441\u0442\u0430");
 }
