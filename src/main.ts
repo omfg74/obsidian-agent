@@ -499,6 +499,9 @@ export default class AgentPlugin extends Plugin {
         const base = name.split("/").pop() || name;
         return app.vault.getFiles().filter((file) => file.path === name || file.path.endsWith("/" + name) || file.name === base).map((file) => file.path);
       },
+      async files() {
+        return app.vault.getFiles().map((file) => file.path);
+      },
       async read(path) {
         const file = app.vault.getAbstractFileByPath(path);
         if (!(file instanceof TFile)) throw new Error("нет файла " + path);
