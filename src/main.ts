@@ -1515,7 +1515,7 @@ class AgentView extends ItemView {
 
   /** Создаёт `.agent-entry` строки; асинхронный Markdown-рендер возвращается отдельным обещанием. */
   private createLineEntry(parent: HTMLElement, line: ChatLine, paintId: number): { entry: HTMLElement; rendered: Promise<void> | null } {
-    const entry = parent.createDiv({ cls: "agent-entry" });
+    const entry = parent.createDiv({ cls: "agent-entry agent-entry-" + line.kind });
     if (line.kind === "assistant" && line.text) {
       const body = entry.createDiv({ cls: "agent-line agent-assistant markdown-rendered" });
       const rendered = this.renderAssistant(body, line.text, paintId);

@@ -4159,7 +4159,7 @@ var AgentView = class extends import_obsidian.ItemView {
   }
   /** Создаёт `.agent-entry` строки; асинхронный Markdown-рендер возвращается отдельным обещанием. */
   createLineEntry(parent, line, paintId) {
-    const entry = parent.createDiv({ cls: "agent-entry" });
+    const entry = parent.createDiv({ cls: "agent-entry agent-entry-" + line.kind });
     if (line.kind === "assistant" && line.text) {
       const body = entry.createDiv({ cls: "agent-line agent-assistant markdown-rendered" });
       const rendered = this.renderAssistant(body, line.text, paintId);
