@@ -2312,6 +2312,21 @@ async function writeOpenNote(editors, store, content) {
   if (await store.read() !== content) throw new Error("\u0444\u0430\u0439\u043B \u043D\u0435 \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u043B\u0441\u044F");
 }
 
+// src/scroll-follow.ts
+function scrollDecision(state, ev) {
+  const moved = { tailFollow: state.tailFollow, lastScrollTop: ev.scrollTop };
+  if (ev.own || ev.clamp) return moved;
+  if (state.lastScrollTop >= 0 && ev.scrollTop < state.lastScrollTop - 0.5) {
+    return { tailFollow: false, lastScrollTop: ev.scrollTop };
+  }
+  const atBottom = ev.maxScroll - ev.scrollTop < ev.slackPx;
+  return { tailFollow: atBottom, lastScrollTop: ev.scrollTop };
+}
+function followStepTop(top, max, factor = 0.3) {
+  if (max - top <= 0.5) return null;
+  return Math.min(max, top + Math.max(1, Math.ceil((max - top) * factor)));
+}
+
 // src/replace.ts
 function replaceOnce(text, oldStr, newStr) {
   if (oldStr === "") throw new Error("\u043F\u0443\u0441\u0442\u043E\u0439 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442 \u0434\u043B\u044F \u0437\u0430\u043C\u0435\u043D\u044B");
@@ -2842,6 +2857,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     this.rememberNote();
   }
   rememberNote() {
+    var _a;
     const view = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
     if (!(view == null ? void 0 : view.file)) return;
     this.lastNote = view.file.path;
@@ -2849,7 +2865,8 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     this.focusPath = view.file.path;
     this.focusFollow = true;
     void this.saveSettings();
-    this.paintControls();
+    if (this.running) this.paintControls();
+    else (_a = this.view) == null ? void 0 : _a.paint();
   }
   openNotePath() {
     const active = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
@@ -3556,15 +3573,16 @@ var AgentView = class extends import_obsidian.ItemView {
     /**
      * Лог придерживается низа. Обновляется по событиям `scroll` и
      * программным прижатием (`scrollToLogBottom`): пользовательская отмотка
-     * ставит false, возврат вниз и программный скролл — true. Клампинг
-     * `scrollTop` после программного удаления узлов (черновик, спиннер)
-     * намерение пользователя не меняет: он определяется по факту
-     * (`withClampGuard`) и помечается `clampExpected` до scroll-события
-     * клампинга, с таймером-страховкой на случай потерянного события.
-     * Сам поглощённый клампинг, пригнавший позицию к низу, следование
-     * возобновляет: пользователь физически у низа.
+     * ставит false, возврат вниз — true при позиции у низа. Клампинг
+     * `scrollTop` после программного удаления узлов (черновик, спиннер) и
+     * собственный скролл цикла следования намерение пользователя не
+     * выражают и флаг не меняют; отмотка вверх (уменьшение `scrollTop`
+     * между событиями) снимает его при любом размере. Клампинг определяется
+     * по факту (`withClampGuard`) и помечается `clampExpected` до
+     * scroll-события, с таймером-страховкой на случай потерянного события.
+     * Логика — в `scroll-follow.ts`, покрыта тестами.
      */
-    this.tailFollow = true;
+    this.follow = { tailFollow: true, lastScrollTop: -1 };
     /** Ожидается scroll-событие от клампинга после программного удаления. */
     this.clampExpected = false;
     /** Страховка `clampExpected`: гасит флаг, если scroll-событие не пришло. */
@@ -3588,19 +3606,21 @@ var AgentView = class extends import_obsidian.ItemView {
     this.onLogScroll = () => {
       const log = this.logEl;
       if (!log) return;
-      if (this.followAnim) {
-        if (Math.abs(log.scrollTop - this.followAnimLast) <= 1) return;
-        this.stopFollowAnim();
+      const own = this.followAnim && Math.abs(log.scrollTop - this.followAnimLast) <= 1;
+      if (this.followAnim && !own) this.stopFollowAnim();
+      const clamp2 = this.clampExpected;
+      this.clampExpected = false;
+      if (clamp2 && this.clampGuardTimer !== null) {
+        clearTimeout(this.clampGuardTimer);
+        this.clampGuardTimer = null;
       }
-      const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < LOG_BOTTOM_SLACK_PX;
-      if (this.clampExpected) {
-        this.clampExpected = false;
-        if (atBottom) {
-          this.tailFollow = true;
-          return;
-        }
-      }
-      this.tailFollow = atBottom;
+      this.follow = scrollDecision(this.follow, {
+        scrollTop: log.scrollTop,
+        maxScroll: log.scrollHeight - log.clientHeight,
+        clamp: clamp2,
+        own,
+        slackPx: LOG_BOTTOM_SLACK_PX
+      });
     };
     /** Кадр цикла следования: тянет `scrollTop` к низу долей кадра. */
     this.followAnimStep = () => {
@@ -3611,11 +3631,11 @@ var AgentView = class extends import_obsidian.ItemView {
       }
       const max = log.scrollHeight - log.clientHeight;
       const top = log.scrollTop;
-      if (!this.tailFollow || max - top <= 0.5) {
+      const next = followStepTop(top, max);
+      if (!this.follow.tailFollow || next === null) {
         this.stopFollowAnim();
         return;
       }
-      const next = Math.min(max, top + Math.max(1, Math.ceil((max - top) * 0.3)));
       this.followAnimLast = next;
       log.scrollTop = next;
       this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
@@ -3820,7 +3840,7 @@ var AgentView = class extends import_obsidian.ItemView {
   scrollToLogBottom() {
     const log = this.logEl;
     if (!log) return;
-    this.tailFollow = true;
+    this.follow = { ...this.follow, tailFollow: true };
     this.clampExpected = false;
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = null;
@@ -3837,12 +3857,13 @@ var AgentView = class extends import_obsidian.ItemView {
   snapLogBottom() {
     const log = this.logEl;
     if (!log) return;
-    this.tailFollow = true;
+    this.follow = { ...this.follow, tailFollow: true };
     this.clampExpected = false;
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = null;
     this.stopFollowAnim();
     log.scrollTop = log.scrollHeight;
+    this.follow = { ...this.follow, lastScrollTop: log.scrollTop };
   }
   stopFollowAnim() {
     this.followAnim = false;
@@ -3904,7 +3925,7 @@ var AgentView = class extends import_obsidian.ItemView {
     if (pending.length > 0) {
       void Promise.all(pending).then(() => {
         if (paintId !== this.logPaint || !this.logEl) return;
-        if (!this.tailFollow) return;
+        if (!this.follow.tailFollow) return;
         this.snapLogBottom();
       });
     }
@@ -3949,6 +3970,7 @@ var AgentView = class extends import_obsidian.ItemView {
       return;
     }
     log.createDiv({ cls: "agent-spin", attr: { "aria-label": "\u0430\u0433\u0435\u043D\u0442 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442" } });
+    if (this.follow.tailFollow) this.scrollToLogBottom();
   }
   /**
    * Дописывает одну строку в конец лога без пересборки: старые узлы не
@@ -3968,7 +3990,7 @@ var AgentView = class extends import_obsidian.ItemView {
       return;
     }
     const anchor = ((_a = this.draftHost) == null ? void 0 : _a.isConnected) ? this.draftHost : log.querySelector(":scope > .agent-spin");
-    const follow = this.tailFollow;
+    const follow = this.follow.tailFollow;
     const paintId = this.logPaint;
     const { entry, rendered } = this.createLineEntry(log, line, paintId);
     if (anchor && entry !== anchor) log.insertBefore(entry, anchor);
@@ -3977,7 +3999,7 @@ var AgentView = class extends import_obsidian.ItemView {
     if (rendered) {
       void rendered.then(() => {
         if (paintId !== this.logPaint || !this.logEl) return;
-        if (!this.tailFollow) return;
+        if (!this.follow.tailFollow) return;
         this.scrollToLogBottom();
       });
     }
@@ -4001,7 +4023,7 @@ var AgentView = class extends import_obsidian.ItemView {
       if (host) this.withClampGuard(() => host.remove());
       return;
     }
-    const follow = this.tailFollow;
+    const follow = this.follow.tailFollow;
     if (!((_a = this.draftHost) == null ? void 0 : _a.isConnected) || !((_b = this.draftLine) == null ? void 0 : _b.isConnected)) {
       const spin = log.querySelector(":scope > .agent-spin");
       const host = log.createDiv({ cls: "agent-entry" });
