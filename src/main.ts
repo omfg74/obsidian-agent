@@ -10,7 +10,7 @@ import { capacitorOptions, httpRoute, readHttpResult, withDeadline, type HttpIni
 import { AGENT_MODES, assignProviderBase, chatCompletionsUrl, freshSettings, HISTORY_KEEP_MAX, HISTORY_KEEP_MIN, MAX_STEPS, modelsEndpoint, newProviderId, parseHistoryKeepInput, presetById, PROVIDER_PRESETS, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved, type AgentMode, type AgentSettings, type Provider } from "./settings.ts";
 import { chatRequestBody, sendModelRequest } from "./request.ts";
 import { readOpenNote, releaseEditorSave, writeOpenNote, type OpenEditor } from "./note-write.ts";
-import { followAnimStartLast, followAnimYields, followStepTop, isOwnScroll, scrollDecision, type FollowState } from "./scroll-follow.ts";
+import { followAnimStartLast, followAnimYields, followShouldResume, followStepTop, isOwnScroll, scrollDecision, type FollowState } from "./scroll-follow.ts";
 import { dispatchTool, type VaultFs, type WebHttp } from "./vault.ts";
 
 const VIEW = "obsidian-agent";
@@ -1091,6 +1091,12 @@ class AgentView extends ItemView {
       own,
       slackPx: LOG_BOTTOM_SLACK_PX,
     });
+    // Кламп конца хода: цикл уступил сдвинутой позиции и остановился,
+    // Markdown к этому моменту уже мог вырасти. Флаг следования кламп
+    // не снимает, поэтому цикл нужно запустить снова — иначе лог
+    // остаётся у начала только что законченного ответа.
+    const gap = log.scrollHeight - log.clientHeight - log.scrollTop;
+    if (followShouldResume(this.follow.tailFollow, gap, this.followAnim)) this.scrollToLogBottom();
   };
 
   /**
@@ -1159,6 +1165,12 @@ class AgentView extends ItemView {
       this.clampGuardTimer = null;
       this.clampExpected = false;
       this.clampExpectedTop = -1;
+      // Кламп-событие могло не прийти: если следование ещё включено и
+      // после снятия черновика/спиннера низ снова далеко, догоняем его.
+      const log = this.logEl;
+      if (!log) return;
+      const gap = log.scrollHeight - log.clientHeight - log.scrollTop;
+      if (followShouldResume(this.follow.tailFollow, gap, this.followAnim)) this.scrollToLogBottom();
     }, 250);
   }
 
@@ -1193,7 +1205,13 @@ class AgentView extends ItemView {
     this.follow = { ...this.follow, tailFollow: true };
     // Цикл уже тянет к низу — новый вызов ничего не добавляет: цель
     // цикла (`scrollHeight`) динамическая и сама покрывает новые чанки.
-    if (this.followAnim) return;
+    // Если кламп уже сдвинул `scrollTop`, текущий цикл на следующем
+    // кадре уступит и остановится: такой запуск устарел, его нужно
+    // перезапустить с новой базы, иначе доскролл Markdown ничего не сделает.
+    if (this.followAnim) {
+      if (!followAnimYields(log.scrollTop, this.followAnimLast)) return;
+      this.stopFollowAnim();
+    }
     this.followAnim = true;
     // База — текущая позиция, не `-1` и не низ прошлого запуска: после
     // клампа первый кадр не уступает уже зажатому низу, а PageUp до rAF

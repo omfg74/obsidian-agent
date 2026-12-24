@@ -2350,6 +2350,9 @@ function followAnimYields(top, lastSet, tolerancePx = 1) {
 function followAnimStartLast(scrollTop) {
   return scrollTop;
 }
+function followShouldResume(tailFollow, gap, animRunning) {
+  return tailFollow && !animRunning && gap > 0.5;
+}
 
 // src/replace.ts
 function replaceOnce(text, oldStr, newStr) {
@@ -3673,6 +3676,8 @@ var AgentView = class extends import_obsidian.ItemView {
         own,
         slackPx: LOG_BOTTOM_SLACK_PX
       });
+      const gap = log.scrollHeight - log.clientHeight - log.scrollTop;
+      if (followShouldResume(this.follow.tailFollow, gap, this.followAnim)) this.scrollToLogBottom();
     };
     /**
      * Намерение отмотки, снятое на фазе ввода: колесо вверх отключает
@@ -3918,6 +3923,10 @@ var AgentView = class extends import_obsidian.ItemView {
       this.clampGuardTimer = null;
       this.clampExpected = false;
       this.clampExpectedTop = -1;
+      const log = this.logEl;
+      if (!log) return;
+      const gap = log.scrollHeight - log.clientHeight - log.scrollTop;
+      if (followShouldResume(this.follow.tailFollow, gap, this.followAnim)) this.scrollToLogBottom();
     }, 250);
   }
   /**
@@ -3934,7 +3943,10 @@ var AgentView = class extends import_obsidian.ItemView {
       return;
     }
     this.follow = { ...this.follow, tailFollow: true };
-    if (this.followAnim) return;
+    if (this.followAnim) {
+      if (!followAnimYields(log.scrollTop, this.followAnimLast)) return;
+      this.stopFollowAnim();
+    }
     this.followAnim = true;
     this.followAnimLast = followAnimStartLast(log.scrollTop);
     this.followAnimRaf = requestAnimationFrame(this.followAnimStep);

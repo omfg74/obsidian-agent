@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { followAnimStartLast, followAnimYields, followStepTop, isOwnScroll, scrollDecision, type FollowState, type ScrollEvent } from "./scroll-follow.ts";
+import { followAnimStartLast, followAnimYields, followShouldResume, followStepTop, isOwnScroll, scrollDecision, type FollowState, type ScrollEvent } from "./scroll-follow.ts";
 
 const SLACK = 80;
 
@@ -266,5 +266,25 @@ describe("followAnimYields", () => {
     assert.equal(followAnimYields(1051, 1050), false);
     // Чуть за границей (1.5 px > 1 px) — уступает.
     assert.equal(followAnimYields(1051.5, 1050), true);
+  });
+});
+
+describe("followShouldResume", () => {
+  it("после клампа при живом флаге и зазоре цикл нужно запустить снова", () => {
+    // Конец хода: черновик снят, Markdown вырос, цикл уступил клампу.
+    assert.equal(followShouldResume(true, 2340, false), true);
+  });
+
+  it("у низа повторный запуск не нужен", () => {
+    assert.equal(followShouldResume(true, 0, false), false);
+    assert.equal(followShouldResume(true, 0.5, false), false);
+  });
+
+  it("пока цикл уже тянет лог, второй запуск не нужен", () => {
+    assert.equal(followShouldResume(true, 2340, true), false);
+  });
+
+  it("после отмотки пользователя следование не возобновляется", () => {
+    assert.equal(followShouldResume(false, 2340, false), false);
   });
 });

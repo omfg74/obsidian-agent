@@ -129,3 +129,14 @@ export function followAnimYields(top: number, lastSet: number, tolerancePx = 1):
 export function followAnimStartLast(scrollTop: number): number {
   return scrollTop;
 }
+
+/**
+ * После чужого scroll-события цикл мог остановиться, хотя следование
+ * ещё включено: кламп в конце хода снимает черновик, Markdown успевает
+ * вырасти, и до низа снова большой зазор. Если флаг жив, цикл не идёт
+ * и низ не достигнут — следование нужно запустить снова. Пока цикл
+ * тянет лог, повторный запуск не нужен: цель и так динамическая.
+ */
+export function followShouldResume(tailFollow: boolean, gap: number, animRunning: boolean): boolean {
+  return tailFollow && !animRunning && gap > 0.5;
+}
