@@ -3143,7 +3143,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     (_a = this.view) == null ? void 0 : _a.appendRenderedLine(line);
   }
   async ask(task, attachments) {
-    var _a;
+    var _a, _b;
     if (this.running) return;
     if (!task && attachments.length === 0) return;
     const session = this.activeSession();
@@ -3201,6 +3201,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
     session.contextUsed = null;
     session.history.push({ role: "user", content: messageContent(prompt, attachments) });
     this.push({ kind: "user", text: userLine(task, attachments.map((item) => item.name)) });
+    (_b = this.view) == null ? void 0 : _b.resumeLogFollow();
     const mode = this.settings.mode;
     const tools = visibleTools(mode, this.settings.web);
     const compacted = compactHistory(session.history.filter((item) => item.role !== "system"), this.settings.historyKeep);
@@ -3950,6 +3951,13 @@ var AgentView = class extends import_obsidian.ItemView {
     this.followAnim = true;
     this.followAnimLast = followAnimStartLast(log.scrollTop);
     this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
+  }
+  /**
+   * Новый ход пользователя: снова включить следование и сразу показать низ.
+   * Отмотка вверх во время прошлого чтения не должна прятать новый вывод.
+   */
+  resumeLogFollow() {
+    this.snapLogBottom();
   }
   /**
    * Мгновенное прижатие к низу без скольжения: для полной пересборки лога

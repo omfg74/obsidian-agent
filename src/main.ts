@@ -402,6 +402,10 @@ export default class AgentPlugin extends Plugin {
     session.contextUsed = null;
     session.history.push({ role: "user", content: messageContent(prompt, attachments) });
     this.push({ kind: "user", text: userLine(task, attachments.map((item) => item.name)) });
+    // Новая отправка снова показывает низ: иначе отмотка вверх, чтобы
+    // перечитать прошлый ответ, оставляет следование выключенным, и
+    // следующий вывод агента уходит ниже видимой области.
+    this.view?.resumeLogFollow();
     const mode = this.settings.mode;
     const tools = visibleTools(mode, this.settings.web);
     const compacted = compactHistory(session.history.filter((item) => item.role !== "system"), this.settings.historyKeep);
@@ -1218,6 +1222,14 @@ class AgentView extends ItemView {
     // сдвигает `scrollTop` относительно этой базы и цикл уступает.
     this.followAnimLast = followAnimStartLast(log.scrollTop);
     this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
+  }
+
+  /**
+   * Новый ход пользователя: снова включить следование и сразу показать низ.
+   * Отмотка вверх во время прошлого чтения не должна прятать новый вывод.
+   */
+  resumeLogFollow() {
+    this.snapLogBottom();
   }
 
   /**
