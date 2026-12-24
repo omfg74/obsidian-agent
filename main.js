@@ -3569,6 +3569,17 @@ var AgentView = class extends import_obsidian.ItemView {
     this.clampExpected = false;
     /** Страховка `clampExpected`: гасит флаг, если scroll-событие не пришло. */
     this.clampGuardTimer = null;
+    /**
+     * Плавное следование за низом идёт: rAF-цикл тянет `scrollTop` к цели
+     * долями кадра. Мгновенный `scrollTop = scrollHeight` на каждый чанк
+     * дёргал лог телепортами на 1–2 строки в паузах между чанками — текст
+     * visibly трясётся; плавное подтягивание превращает телепорты в glide.
+     */
+    this.followAnim = false;
+    /** `scrollTop`, который цикл поставил в прошлый кадр: отличает свой скролл от пользовательского. */
+    this.followAnimLast = -1;
+    /** Дескриптор rAF-цикла следования; null — цикл не запущен. */
+    this.followAnimRaf = null;
     /** Узлы черновика потокового ответа: точечно обновляются без полной перерисовки. */
     this.draftHost = null;
     this.draftLine = null;
@@ -3577,6 +3588,10 @@ var AgentView = class extends import_obsidian.ItemView {
     this.onLogScroll = () => {
       const log = this.logEl;
       if (!log) return;
+      if (this.followAnim) {
+        if (Math.abs(log.scrollTop - this.followAnimLast) <= 1) return;
+        this.stopFollowAnim();
+      }
       const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < LOG_BOTTOM_SLACK_PX;
       if (this.clampExpected) {
         this.clampExpected = false;
@@ -3586,6 +3601,24 @@ var AgentView = class extends import_obsidian.ItemView {
         }
       }
       this.tailFollow = atBottom;
+    };
+    /** Кадр цикла следования: тянет `scrollTop` к низу долей кадра. */
+    this.followAnimStep = () => {
+      const log = this.logEl;
+      if (!log || !this.followAnim) {
+        this.followAnimRaf = null;
+        return;
+      }
+      const max = log.scrollHeight - log.clientHeight;
+      const top = log.scrollTop;
+      if (!this.tailFollow || max - top <= 0.5) {
+        this.stopFollowAnim();
+        return;
+      }
+      const next = Math.min(max, top + Math.max(1, Math.ceil((max - top) * 0.3)));
+      this.followAnimLast = next;
+      log.scrollTop = next;
+      this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
     };
     this.closeMenus = (event) => {
       const target = event.target;
@@ -3736,6 +3769,7 @@ var AgentView = class extends import_obsidian.ItemView {
     this.pending = [];
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = null;
+    this.stopFollowAnim();
     (_a = this.logEl) == null ? void 0 : _a.removeEventListener("scroll", this.onLogScroll);
     document.removeEventListener("pointerdown", this.closeMenus);
     if (this.plugin.view === this) this.plugin.view = null;
@@ -3776,7 +3810,13 @@ var AgentView = class extends import_obsidian.ItemView {
       this.clampExpected = false;
     }, 250);
   }
-  /** Программно прижимает лог к низу и синхронно возобновляет следование. */
+  /**
+   * Программно прижимает лог к низу и синхронно возобновляет следование.
+   * Притягивание плавное: rAF-цикл тянет `scrollTop` к низу долями кадра.
+   * Мгновенный `scrollTop = scrollHeight` на каждый чанк телепортировал
+   * текст на 1–2 строки с замираниями между чанками — это и выглядело
+   * как тряска; плавное подтягивание превращает телепорты в скольжение.
+   */
   scrollToLogBottom() {
     const log = this.logEl;
     if (!log) return;
@@ -3784,7 +3824,32 @@ var AgentView = class extends import_obsidian.ItemView {
     this.clampExpected = false;
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = null;
+    if (this.followAnim) return;
+    this.followAnim = true;
+    this.followAnimLast = -1;
+    this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
+  }
+  /**
+   * Мгновенное прижатие к низу без скольжения: для полной пересборки лога
+   * (открытие вида, смена чата), где лог должен сразу показать низ, а не
+   * проезжать всю историю за доли секунды.
+   */
+  snapLogBottom() {
+    const log = this.logEl;
+    if (!log) return;
+    this.tailFollow = true;
+    this.clampExpected = false;
+    if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
+    this.clampGuardTimer = null;
+    this.stopFollowAnim();
     log.scrollTop = log.scrollHeight;
+  }
+  stopFollowAnim() {
+    this.followAnim = false;
+    if (this.followAnimRaf !== null) {
+      cancelAnimationFrame(this.followAnimRaf);
+      this.followAnimRaf = null;
+    }
   }
   paint() {
     var _a, _b;
@@ -3835,12 +3900,12 @@ var AgentView = class extends import_obsidian.ItemView {
       this.draftShown = this.plugin.draft.length;
     }
     if (this.plugin.running) log.createDiv({ cls: "agent-spin", attr: { "aria-label": "\u0430\u0433\u0435\u043D\u0442 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442" } });
-    this.scrollToLogBottom();
+    this.snapLogBottom();
     if (pending.length > 0) {
       void Promise.all(pending).then(() => {
         if (paintId !== this.logPaint || !this.logEl) return;
         if (!this.tailFollow) return;
-        this.scrollToLogBottom();
+        this.snapLogBottom();
       });
     }
   }
@@ -3936,7 +4001,7 @@ var AgentView = class extends import_obsidian.ItemView {
       if (host) this.withClampGuard(() => host.remove());
       return;
     }
-    const follow = log.scrollHeight - log.scrollTop - log.clientHeight < LOG_BOTTOM_SLACK_PX;
+    const follow = this.tailFollow;
     if (!((_a = this.draftHost) == null ? void 0 : _a.isConnected) || !((_b = this.draftLine) == null ? void 0 : _b.isConnected)) {
       const spin = log.querySelector(":scope > .agent-spin");
       const host = log.createDiv({ cls: "agent-entry" });

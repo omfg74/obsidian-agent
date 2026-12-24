@@ -851,6 +851,17 @@ class AgentView extends ItemView {
   private clampExpected = false;
   /** Страховка `clampExpected`: гасит флаг, если scroll-событие не пришло. */
   private clampGuardTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Плавное следование за низом идёт: rAF-цикл тянет `scrollTop` к цели
+   * долями кадра. Мгновенный `scrollTop = scrollHeight` на каждый чанк
+   * дёргал лог телепортами на 1–2 строки в паузах между чанками — текст
+   * visibly трясётся; плавное подтягивание превращает телепорты в glide.
+   */
+  private followAnim = false;
+  /** `scrollTop`, который цикл поставил в прошлый кадр: отличает свой скролл от пользовательского. */
+  private followAnimLast = -1;
+  /** Дескриптор rAF-цикла следования; null — цикл не запущен. */
+  private followAnimRaf: number | null = null;
   /** Узлы черновика потокового ответа: точечно обновляются без полной перерисовки. */
   draftHost: HTMLElement | null = null;
   draftLine: HTMLElement | null = null;
@@ -1001,6 +1012,7 @@ class AgentView extends ItemView {
     this.pending = [];
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = null;
+    this.stopFollowAnim();
     this.logEl?.removeEventListener("scroll", this.onLogScroll);
     document.removeEventListener("pointerdown", this.closeMenus);
     if (this.plugin.view === this) this.plugin.view = null;
@@ -1009,6 +1021,14 @@ class AgentView extends ItemView {
   private readonly onLogScroll = () => {
     const log = this.logEl;
     if (!log) return;
+    // Собственный скролл цикла следования (значение совпало с поставленным
+    // им в прошлый кадр): состояние следования не трогаем.
+    if (this.followAnim) {
+      if (Math.abs(log.scrollTop - this.followAnimLast) <= 1) return;
+      // Значение чужое — скроллит пользователь: прерываем скольжение,
+      // дальше решение по геометрии как обычно.
+      this.stopFollowAnim();
+    }
     const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < LOG_BOTTOM_SLACK_PX;
     if (this.clampExpected) {
       // Первый scroll после программного удаления: клампинг, а не
@@ -1063,17 +1083,75 @@ class AgentView extends ItemView {
     }, 250);
   }
 
-  /** Программно прижимает лог к низу и синхронно возобновляет следование. */
+  /**
+   * Программно прижимает лог к низу и синхронно возобновляет следование.
+   * Притягивание плавное: rAF-цикл тянет `scrollTop` к низу долями кадра.
+   * Мгновенный `scrollTop = scrollHeight` на каждый чанк телепортировал
+   * текст на 1–2 строки с замираниями между чанками — это и выглядело
+   * как тряска; плавное подтягивание превращает телепорты в скольжение.
+   */
   private scrollToLogBottom() {
     const log = this.logEl;
     if (!log) return;
-    // Синхронно: событие scroll может не прийти (контент ниже вьюпорта)
-    // или опоздать к отложенному доскроллу (микрозадачи раньше событий).
+    // Флаги ставятся синхронно: событие scroll может не прийти (контент
+    // ниже вьюпорта) или опоздать к отложенному доскроллу (микрозадачи
+    // раньше событий).
     this.tailFollow = true;
     this.clampExpected = false;
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = null;
+    // Цикл уже тянет к низу — новый вызов ничего не добавляет: цель
+    // цикла (`scrollHeight`) динамическая и сама покрывает новые чанки.
+    if (this.followAnim) return;
+    this.followAnim = true;
+    this.followAnimLast = -1;
+    this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
+  }
+
+  /**
+   * Мгновенное прижатие к низу без скольжения: для полной пересборки лога
+   * (открытие вида, смена чата), где лог должен сразу показать низ, а не
+   * проезжать всю историю за доли секунды.
+   */
+  private snapLogBottom() {
+    const log = this.logEl;
+    if (!log) return;
+    this.tailFollow = true;
+    this.clampExpected = false;
+    if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
+    this.clampGuardTimer = null;
+    this.stopFollowAnim();
     log.scrollTop = log.scrollHeight;
+  }
+
+  /** Кадр цикла следования: тянет `scrollTop` к низу долей кадра. */
+  private readonly followAnimStep = () => {
+    const log = this.logEl;
+    if (!log || !this.followAnim) {
+      this.followAnimRaf = null;
+      return;
+    }
+    const max = log.scrollHeight - log.clientHeight;
+    const top = log.scrollTop;
+    if (!this.tailFollow || max - top <= 0.5) {
+      // Пользователь уехал вверх или дошли до низа — цикл не нужен.
+      this.stopFollowAnim();
+      return;
+    }
+    // Доля 0.3: всплеск в ~40px гасится за ~10 кадров (~0.16 с) — быстрее
+    // приходит чанк, медленнее выглядит дёрганьем.
+    const next = Math.min(max, top + Math.max(1, Math.ceil((max - top) * 0.3)));
+    this.followAnimLast = next;
+    log.scrollTop = next;
+    this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
+  };
+
+  private stopFollowAnim() {
+    this.followAnim = false;
+    if (this.followAnimRaf !== null) {
+      cancelAnimationFrame(this.followAnimRaf);
+      this.followAnimRaf = null;
+    }
   }
 
   private readonly closeMenus = (event: PointerEvent) => {
@@ -1142,14 +1220,16 @@ class AgentView extends ItemView {
     }
     // Спиннер до расчёта скролла: иначе его высота не попадёт в scrollHeight.
     if (this.plugin.running) log.createDiv({ cls: "agent-spin", attr: { "aria-label": "агент работает" } });
-    this.scrollToLogBottom();
+    // Пересборка (открытие вида, смена чата): сразу к низу, без скольжения
+    // через всю историю.
+    this.snapLogBottom();
     if (pending.length > 0) {
       void Promise.all(pending).then(() => {
         if (paintId !== this.logPaint || !this.logEl) return;
         // Доскролл гаснет, если пользователь отмотал вверх, пока
         // исторические строки рендерились.
         if (!this.tailFollow) return;
-        this.scrollToLogBottom();
+        this.snapLogBottom();
       });
     }
   }
@@ -1254,9 +1334,11 @@ class AgentView extends ItemView {
       if (host) this.withClampGuard(() => host.remove());
       return;
     }
-    // «Был внизу» запоминаем до обновления текста: крупный чанк иначе
-    // вытолкнул бы лог больше чем на порог, и следование бы отключилось.
-    const follow = log.scrollHeight - log.scrollTop - log.clientHeight < LOG_BOTTOM_SLACK_PX;
+    // «Был внизу» — флаг следования (обновляется по событиям scroll), а не
+    // снимок геометрии: при плавном следовании лог намеренно ещё не у низа,
+    // и крупный чанк выталкивает позицию дальше — снимок отключил бы
+    // следование посреди скольжения.
+    const follow = this.tailFollow;
     if (!this.draftHost?.isConnected || !this.draftLine?.isConnected) {
       // Спиннер ищем запросом, как в syncSpinner/appendRenderedLine, до
       // вставки: позиция не зависит от того, последний ли он ребёнок.
