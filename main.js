@@ -2326,6 +2326,9 @@ function followStepTop(top, max, factor = 0.3) {
   if (max - top <= 0.5) return null;
   return Math.min(max, top + Math.max(1, Math.ceil((max - top) * factor)));
 }
+function followAnimYields(top, lastSet, tolerancePx = 1) {
+  return lastSet >= 0 && Math.abs(top - lastSet) > tolerancePx;
+}
 
 // src/replace.ts
 function replaceOnce(text, oldStr, newStr) {
@@ -3585,6 +3588,15 @@ var AgentView = class extends import_obsidian.ItemView {
     this.follow = { tailFollow: true, lastScrollTop: -1 };
     /** Ожидается scroll-событие от клампинга после программного удаления. */
     this.clampExpected = false;
+    /**
+     * `scrollTop`, к которому браузер зажимает позицию при ожидаемом клампинге
+     * (новый максимум на момент взвода защиты). Кламп-событием считается только
+     * событие с этой позицией: любое другое чужое событие (отмотка пользователя,
+     * шаг цикла) не потребляет флаг и не засчитывается как клампинг — иначе
+     * расширенное окно флага съело бы реальный скролл, а кламп прочитался бы
+     * как отмотка. `-1` — клампинг не ожидается.
+     */
+    this.clampExpectedTop = -1;
     /** Страховка `clampExpected`: гасит флаг, если scroll-событие не пришло. */
     this.clampGuardTimer = null;
     /**
@@ -3606,13 +3618,16 @@ var AgentView = class extends import_obsidian.ItemView {
     this.onLogScroll = () => {
       const log = this.logEl;
       if (!log) return;
-      const own = this.followAnim && Math.abs(log.scrollTop - this.followAnimLast) <= 1;
+      const own = this.followAnim && this.followAnimLast >= 0 && Math.abs(log.scrollTop - this.followAnimLast) <= 1;
       if (this.followAnim && !own) this.stopFollowAnim();
-      const clamp2 = this.clampExpected;
-      this.clampExpected = false;
-      if (clamp2 && this.clampGuardTimer !== null) {
-        clearTimeout(this.clampGuardTimer);
-        this.clampGuardTimer = null;
+      const clamp2 = !own && this.clampExpected && Math.abs(log.scrollTop - this.clampExpectedTop) <= 1;
+      if (clamp2) {
+        this.clampExpected = false;
+        this.clampExpectedTop = -1;
+        if (this.clampGuardTimer !== null) {
+          clearTimeout(this.clampGuardTimer);
+          this.clampGuardTimer = null;
+        }
       }
       this.follow = scrollDecision(this.follow, {
         scrollTop: log.scrollTop,
@@ -3622,11 +3637,42 @@ var AgentView = class extends import_obsidian.ItemView {
         slackPx: LOG_BOTTOM_SLACK_PX
       });
     };
+    /**
+     * Намерение отмотки, снятое на фазе ввода: колесо вверх отключает
+     * следование и гасит цикл СИНХРОННО, до rAF и до таймера следующего
+     * чанка. Без этого чанк, пришедший между отмоткой и её scroll-событием
+     * (событие может опоздать на кадр), видел бы устаревший `tailFollow =
+     * true`, перезапускал цикл и перетягивал логику назад — отмотка
+     * терялась бы, а перетягивание выглядело бы дёрганьем. Колесо вниз
+     * намерение не снимаем: возврат к низу возобновляет следование по
+     * scroll-событию, а перетягивание вниз циклу не мешает.
+     *
+     * Только колесо: `touchmove` приходит на любой жест (свайп, выделение
+     * текста, пинч), направление жеста из него не надёжно — ложное
+     * срабатывание выключило бы следование навсегда; тач-отмотку ловят
+     * scroll-событие, проверку позиции в `scrollToLogBottom` и
+     * `followAnimYields`. Zoom (`ctrl+wheel`) и колесо вверх на логе без
+     * вертикального переполнения / вверху — не отмотка: двигать нечего,
+     * scroll-события не будет, а флаг выключился бы навсегда.
+     */
+    this.onLogUserIntent = (event) => {
+      const log = this.logEl;
+      if (!log || event.type !== "wheel") return;
+      const wheel = event;
+      if (wheel.ctrlKey || wheel.deltaY >= 0) return;
+      if (log.scrollHeight <= log.clientHeight || log.scrollTop <= 0) return;
+      this.follow = { ...this.follow, tailFollow: false };
+      this.stopFollowAnim();
+    };
     /** Кадр цикла следования: тянет `scrollTop` к низу долей кадра. */
     this.followAnimStep = () => {
       const log = this.logEl;
       if (!log || !this.followAnim) {
         this.followAnimRaf = null;
+        return;
+      }
+      if (followAnimYields(log.scrollTop, this.followAnimLast)) {
+        this.stopFollowAnim();
         return;
       }
       const max = log.scrollHeight - log.clientHeight;
@@ -3668,6 +3714,7 @@ var AgentView = class extends import_obsidian.ItemView {
     this.noteEl = root.createDiv({ cls: "agent-note" });
     this.logEl = root.createDiv({ cls: "agent-log" });
     this.logEl.addEventListener("scroll", this.onLogScroll);
+    this.logEl.addEventListener("wheel", this.onLogUserIntent, { passive: true });
     const chatRow = root.createDiv({ cls: "agent-chatbar" });
     const chatPicker = chatRow.createDiv({ cls: "agent-chat-picker" });
     this.chatLabel = chatPicker.createSpan({ cls: "agent-chat-label" });
@@ -3784,13 +3831,14 @@ var AgentView = class extends import_obsidian.ItemView {
     this.paint();
   }
   async onClose() {
-    var _a;
+    var _a, _b;
     this.clearLogRender();
     this.pending = [];
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = null;
     this.stopFollowAnim();
     (_a = this.logEl) == null ? void 0 : _a.removeEventListener("scroll", this.onLogScroll);
+    (_b = this.logEl) == null ? void 0 : _b.removeEventListener("wheel", this.onLogUserIntent);
     document.removeEventListener("pointerdown", this.closeMenus);
     if (this.plugin.view === this) this.plugin.view = null;
   }
@@ -3811,23 +3859,26 @@ var AgentView = class extends import_obsidian.ItemView {
     }
     const oldTop = log.scrollTop;
     apply();
-    if (oldTop > log.scrollHeight - log.clientHeight) this.armClampGuard();
+    const newMax = log.scrollHeight - log.clientHeight;
+    if (oldTop > newMax) this.armClampGuard(newMax);
   }
   /**
-   * Включает `clampExpected` с таймером-страховкой: если браузер по какой-то
-   * причине не пришлёт scroll-событие клампинга (узел перестроился, событие
-   * потерялось), флаг не должен пережить удаление и «съесть» следующий
-   * реальный скролл пользователя к низу, оставив `tailFollow = false`.
-   * Событие клампинга приходит в пределах пары кадров, поэтому rAF не годится
-   * (колбэк rAF выполняется до рассылки scroll-события этого же кадра) —
-   * берём таймер с запасом.
+   * Включает `clampExpected` с ожидаемой позицией зажима и таймером-страховкой:
+   * если браузер по какой-то причине не пришлёт scroll-событие клампинга (узел
+   * перестроился, событие потерялось), флаг не должен пережить удаление и
+   * «съесть» следующий реальный скролл пользователя к низу, оставив
+   * `tailFollow = false`. Событие клампинга приходит в пределах пары кадров,
+   * поэтому rAF не годится (колбэк rAF выполняется до рассылки scroll-события
+   * этого же кадра) — берём таймер с запасом.
    */
-  armClampGuard() {
+  armClampGuard(expectedTop) {
     this.clampExpected = true;
+    this.clampExpectedTop = expectedTop;
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = setTimeout(() => {
       this.clampGuardTimer = null;
       this.clampExpected = false;
+      this.clampExpectedTop = -1;
     }, 250);
   }
   /**
@@ -3840,10 +3891,10 @@ var AgentView = class extends import_obsidian.ItemView {
   scrollToLogBottom() {
     const log = this.logEl;
     if (!log) return;
+    if (!this.clampExpected && this.follow.lastScrollTop >= 0 && log.scrollTop < this.follow.lastScrollTop - 0.5) {
+      return;
+    }
     this.follow = { ...this.follow, tailFollow: true };
-    this.clampExpected = false;
-    if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
-    this.clampGuardTimer = null;
     if (this.followAnim) return;
     this.followAnim = true;
     this.followAnimLast = -1;
@@ -3859,6 +3910,7 @@ var AgentView = class extends import_obsidian.ItemView {
     if (!log) return;
     this.follow = { ...this.follow, tailFollow: true };
     this.clampExpected = false;
+    this.clampExpectedTop = -1;
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = null;
     this.stopFollowAnim();

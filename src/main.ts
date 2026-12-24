@@ -10,7 +10,7 @@ import { capacitorOptions, httpRoute, readHttpResult, withDeadline, type HttpIni
 import { AGENT_MODES, assignProviderBase, chatCompletionsUrl, freshSettings, HISTORY_KEEP_MAX, HISTORY_KEEP_MIN, MAX_STEPS, modelsEndpoint, newProviderId, parseHistoryKeepInput, presetById, PROVIDER_PRESETS, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved, type AgentMode, type AgentSettings, type Provider } from "./settings.ts";
 import { chatRequestBody, sendModelRequest } from "./request.ts";
 import { readOpenNote, releaseEditorSave, writeOpenNote, type OpenEditor } from "./note-write.ts";
-import { followStepTop, scrollDecision, type FollowState } from "./scroll-follow.ts";
+import { followAnimYields, followStepTop, scrollDecision, type FollowState } from "./scroll-follow.ts";
 import { dispatchTool, type VaultFs, type WebHttp } from "./vault.ts";
 
 const VIEW = "obsidian-agent";
@@ -858,6 +858,15 @@ class AgentView extends ItemView {
   private follow: FollowState = { tailFollow: true, lastScrollTop: -1 };
   /** Ожидается scroll-событие от клампинга после программного удаления. */
   private clampExpected = false;
+  /**
+   * `scrollTop`, к которому браузер зажимает позицию при ожидаемом клампинге
+   * (новый максимум на момент взвода защиты). Кламп-событием считается только
+   * событие с этой позицией: любое другое чужое событие (отмотка пользователя,
+   * шаг цикла) не потребляет флаг и не засчитывается как клампинг — иначе
+   * расширенное окно флага съело бы реальный скролл, а кламп прочитался бы
+   * как отмотка. `-1` — клампинг не ожидается.
+   */
+  private clampExpectedTop = -1;
   /** Страховка `clampExpected`: гасит флаг, если scroll-событие не пришло. */
   private clampGuardTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -902,6 +911,11 @@ class AgentView extends ItemView {
     this.noteEl = root.createDiv({ cls: "agent-note" });
     this.logEl = root.createDiv({ cls: "agent-log" });
     this.logEl.addEventListener("scroll", this.onLogScroll);
+    // Намерение отмотки снимаем на фазе ввода (пассивно, скролл не
+    // блокируем): колесо вверх гасит следование до rAF и до таймера
+    // чанка, иначе чанк перетянул бы логику назад по устаревшему
+    // флагу — отмотка терялась бы.
+    this.logEl.addEventListener("wheel", this.onLogUserIntent, { passive: true });
     const chatRow = root.createDiv({ cls: "agent-chatbar" });
     const chatPicker = chatRow.createDiv({ cls: "agent-chat-picker" });
     this.chatLabel = chatPicker.createSpan({ cls: "agent-chat-label" });
@@ -1023,6 +1037,7 @@ class AgentView extends ItemView {
     this.clampGuardTimer = null;
     this.stopFollowAnim();
     this.logEl?.removeEventListener("scroll", this.onLogScroll);
+    this.logEl?.removeEventListener("wheel", this.onLogUserIntent);
     document.removeEventListener("pointerdown", this.closeMenus);
     if (this.plugin.view === this) this.plugin.view = null;
   }
@@ -1033,14 +1048,26 @@ class AgentView extends ItemView {
     // Собственный скролл цикла следования (значение совпало с поставленным
     // им в прошлый кадр) — намерение не выражает. Чужое значение во время
     // цикла — скроллит пользователь: прерываем скольжение, решение дальше
-    // принимает `scrollDecision`.
-    const own = this.followAnim && Math.abs(log.scrollTop - this.followAnimLast) <= 1;
+    // принимает `scrollDecision`. `followAnimLast >= 0` — страж от сентинела:
+    // до первого кадра цикла сравнивать не с чем, и чужое событие при
+    // `scrollTop = 0` не должно засчитаться как своё (|0 - (-1)| <= 1).
+    const own =
+      this.followAnim && this.followAnimLast >= 0 && Math.abs(log.scrollTop - this.followAnimLast) <= 1;
     if (this.followAnim && !own) this.stopFollowAnim();
-    const clamp = this.clampExpected;
-    this.clampExpected = false;
-    if (clamp && this.clampGuardTimer !== null) {
-      clearTimeout(this.clampGuardTimer);
-      this.clampGuardTimer = null;
+    // Клампингом считается только чужое событие в ожидаемой позиции зажима:
+    // флаг потребляет ровно оно. Прочие чужие события (отмотка пользователя,
+    // шаг цикла) флаг не потребляют и клампингом не помечаются: иначе окно
+    // флага съело бы реальный скролл, а запоздавшее кламп-событие без метки
+    // засчиталось бы как отмотка и потеряло следование. Если кламп-событие
+    // так и не придёт, флаг погасит таймер-страховка.
+    const clamp = !own && this.clampExpected && Math.abs(log.scrollTop - this.clampExpectedTop) <= 1;
+    if (clamp) {
+      this.clampExpected = false;
+      this.clampExpectedTop = -1;
+      if (this.clampGuardTimer !== null) {
+        clearTimeout(this.clampGuardTimer);
+        this.clampGuardTimer = null;
+      }
     }
     this.follow = scrollDecision(this.follow, {
       scrollTop: log.scrollTop,
@@ -1049,6 +1076,34 @@ class AgentView extends ItemView {
       own,
       slackPx: LOG_BOTTOM_SLACK_PX,
     });
+  };
+
+  /**
+   * Намерение отмотки, снятое на фазе ввода: колесо вверх отключает
+   * следование и гасит цикл СИНХРОННО, до rAF и до таймера следующего
+   * чанка. Без этого чанк, пришедший между отмоткой и её scroll-событием
+   * (событие может опоздать на кадр), видел бы устаревший `tailFollow =
+   * true`, перезапускал цикл и перетягивал логику назад — отмотка
+   * терялась бы, а перетягивание выглядело бы дёрганьем. Колесо вниз
+   * намерение не снимаем: возврат к низу возобновляет следование по
+   * scroll-событию, а перетягивание вниз циклу не мешает.
+   *
+   * Только колесо: `touchmove` приходит на любой жест (свайп, выделение
+   * текста, пинч), направление жеста из него не надёжно — ложное
+   * срабатывание выключило бы следование навсегда; тач-отмотку ловят
+   * scroll-событие, проверку позиции в `scrollToLogBottom` и
+   * `followAnimYields`. Zoom (`ctrl+wheel`) и колесо вверх на логе без
+   * вертикального переполнения / вверху — не отмотка: двигать нечего,
+   * scroll-события не будет, а флаг выключился бы навсегда.
+   */
+  private readonly onLogUserIntent = (event: Event) => {
+    const log = this.logEl;
+    if (!log || event.type !== "wheel") return;
+    const wheel = event as WheelEvent;
+    if (wheel.ctrlKey || wheel.deltaY >= 0) return;
+    if (log.scrollHeight <= log.clientHeight || log.scrollTop <= 0) return;
+    this.follow = { ...this.follow, tailFollow: false };
+    this.stopFollowAnim();
   };
 
   /**
@@ -1068,24 +1123,27 @@ class AgentView extends ItemView {
     }
     const oldTop = log.scrollTop;
     apply();
-    if (oldTop > log.scrollHeight - log.clientHeight) this.armClampGuard();
+    const newMax = log.scrollHeight - log.clientHeight;
+    if (oldTop > newMax) this.armClampGuard(newMax);
   }
 
   /**
-   * Включает `clampExpected` с таймером-страховкой: если браузер по какой-то
-   * причине не пришлёт scroll-событие клампинга (узел перестроился, событие
-   * потерялось), флаг не должен пережить удаление и «съесть» следующий
-   * реальный скролл пользователя к низу, оставив `tailFollow = false`.
-   * Событие клампинга приходит в пределах пары кадров, поэтому rAF не годится
-   * (колбэк rAF выполняется до рассылки scroll-события этого же кадра) —
-   * берём таймер с запасом.
+   * Включает `clampExpected` с ожидаемой позицией зажима и таймером-страховкой:
+   * если браузер по какой-то причине не пришлёт scroll-событие клампинга (узел
+   * перестроился, событие потерялось), флаг не должен пережить удаление и
+   * «съесть» следующий реальный скролл пользователя к низу, оставив
+   * `tailFollow = false`. Событие клампинга приходит в пределах пары кадров,
+   * поэтому rAF не годится (колбэк rAF выполняется до рассылки scroll-события
+   * этого же кадра) — берём таймер с запасом.
    */
-  private armClampGuard() {
+  private armClampGuard(expectedTop: number) {
     this.clampExpected = true;
+    this.clampExpectedTop = expectedTop;
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = setTimeout(() => {
       this.clampGuardTimer = null;
       this.clampExpected = false;
+      this.clampExpectedTop = -1;
     }, 250);
   }
 
@@ -1099,13 +1157,25 @@ class AgentView extends ItemView {
   private scrollToLogBottom() {
     const log = this.logEl;
     if (!log) return;
+    // Страховка гонок вне колеса: позиция уже уехала вверх (перетаскивание
+    // полосы прокрутки, PageUp/стрелки), а её scroll-событие ещё не пришло —
+    // флаг устарел. Не возобновляем следование и не запускаем цикл: намерение
+    // обработает событие, цикл остановит `followAnimYields`. Клампинг — не
+    // отмотка: при взведённой защите проверку пропускаем.
+    if (
+      !this.clampExpected &&
+      this.follow.lastScrollTop >= 0 &&
+      log.scrollTop < this.follow.lastScrollTop - 0.5
+    ) {
+      return;
+    }
     // Флаги ставятся синхронно: событие scroll может не прийти (контент
     // ниже вьюпорта) или опоздать к отложенному доскроллу (микрозадачи
-    // раньше событий).
+    // раньше событий). `clampExpected` здесь НЕ сбрасываем: флаг потребляет
+    // само кламп-событие (по позиции зажима), а сброс здесь оставлял
+    // законное кламп-событие без метки — оно читалось бы как отмотка
+    // пользователя и роняло следование в конце хода.
     this.follow = { ...this.follow, tailFollow: true };
-    this.clampExpected = false;
-    if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
-    this.clampGuardTimer = null;
     // Цикл уже тянет к низу — новый вызов ничего не добавляет: цель
     // цикла (`scrollHeight`) динамическая и сама покрывает новые чанки.
     if (this.followAnim) return;
@@ -1123,7 +1193,9 @@ class AgentView extends ItemView {
     const log = this.logEl;
     if (!log) return;
     this.follow = { ...this.follow, tailFollow: true };
+    // Полная пересборка: ожидаемый клампинг от прежней DOM-операции неактуален.
     this.clampExpected = false;
+    this.clampExpectedTop = -1;
     if (this.clampGuardTimer !== null) clearTimeout(this.clampGuardTimer);
     this.clampGuardTimer = null;
     this.stopFollowAnim();
@@ -1139,6 +1211,15 @@ class AgentView extends ItemView {
     const log = this.logEl;
     if (!log || !this.followAnim) {
       this.followAnimRaf = null;
+      return;
+    }
+    // Позицию сдвинул не цикл (отмотка пользователя в input-фазе до rAF,
+    // кламп, якорь) — не перетираем: иначе цикл притягивал бы отмотку
+    // обратно, а его событие засчиталось как «своё» — отмотка терялась
+    // бы, а перетягивание выглядело бы дёрганьем. Цикл уступает; решение
+    // примет scroll-событие.
+    if (followAnimYields(log.scrollTop, this.followAnimLast)) {
+      this.stopFollowAnim();
       return;
     }
     const max = log.scrollHeight - log.clientHeight;

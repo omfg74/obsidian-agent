@@ -24,6 +24,12 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  /* Позиционирование лога детерминированное: цикл следования управляет
+   * scrollTop покадрово. Плавная прокрутка темы (scroll-behavior) и
+   * якоря браузера (overflow-anchor) создают scroll-события, которые цикл
+   * не узнаёт как «свои» — следование теряется, движение дёргается. */
+  scroll-behavior: auto;
+  overflow-anchor: none;
 }
 
 .agent-entry {

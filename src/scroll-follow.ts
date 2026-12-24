@@ -59,3 +59,17 @@ export function followStepTop(top: number, max: number, factor = 0.3): number | 
   if (max - top <= 0.5) return null;
   return Math.min(max, top + Math.max(1, Math.ceil((max - top) * factor)));
 }
+
+/**
+ * Должен ли цикл уступить кадр: если `scrollTop` сместился больше чем на
+ * допуск после последней установки цикла, позицию изменило не цикл
+ * (отмотка пользователя в input-фазе до rAF, кламп, якорь) — перетирать
+ * нельзя: цикл тянул бы отмотку обратно, а его собственное событие
+ * засчиталось бы как «своё», отмотка терялась бы, а перетягивание
+ * выглядело бы дёрганьем. Цикл останавливается, решение примет
+ * scroll-событие. `lastSet < 0` — цикл ещё ничего не ставил в этом
+ * запуске, сравнивать не с чем.
+ */
+export function followAnimYields(top: number, lastSet: number, tolerancePx = 1): boolean {
+  return lastSet >= 0 && Math.abs(top - lastSet) > tolerancePx;
+}

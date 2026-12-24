@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { followStepTop, scrollDecision, type FollowState, type ScrollEvent } from "./scroll-follow.ts";
+import { followAnimYields, followStepTop, scrollDecision, type FollowState, type ScrollEvent } from "./scroll-follow.ts";
 
 const SLACK = 80;
 
@@ -115,5 +115,35 @@ describe("followStepTop", () => {
     assert.equal(followStepTop(98, 100), 99);
     assert.equal(followStepTop(99, 100), 100);
     assert.equal(followStepTop(99.6, 100), null);
+  });
+});
+
+describe("followAnimYields", () => {
+  it("первый кадр цикла не уступает: сравнивать не с чем", () => {
+    // lastSet < 0 — цикл ещё ничего не ставил, отступать не от чего.
+    assert.equal(followAnimYields(1000, -1), false);
+  });
+
+  it("позиция совпала с последней установкой — цикл продолжает", () => {
+    // Событий не было или событие своё: позицию не двигали.
+    assert.equal(followAnimYields(1050, 1050), false);
+    // Дробная погрешность внутри допуска — тоже «своё».
+    assert.equal(followAnimYields(1050.5, 1050), false);
+  });
+
+  it("позицию сдвинул не цикл — цикл уступает", () => {
+    // Отмотка пользователя в input-фазе до rAF.
+    assert.equal(followAnimYields(950, 1050), true);
+    // Кламп или якорь браузера.
+    assert.equal(followAnimYields(1200, 1050), true);
+    // Сдвиг больше допуска (2 px > 1 px) — уступает.
+    assert.equal(followAnimYields(1052, 1050), true);
+  });
+
+  it("сдвиг внутри допуска не заставляет цикл уступать", () => {
+    // Ровно на границе (1 px == tolerancePx) — не уступает.
+    assert.equal(followAnimYields(1051, 1050), false);
+    // Чуть за границей (1.5 px > 1 px) — уступает.
+    assert.equal(followAnimYields(1051.5, 1050), true);
   });
 });
