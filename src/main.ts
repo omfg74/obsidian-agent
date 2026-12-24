@@ -10,7 +10,7 @@ import { capacitorOptions, httpRoute, readHttpResult, withDeadline, type HttpIni
 import { AGENT_MODES, assignProviderBase, chatCompletionsUrl, freshSettings, HISTORY_KEEP_MAX, HISTORY_KEEP_MIN, MAX_STEPS, modelsEndpoint, newProviderId, parseHistoryKeepInput, presetById, PROVIDER_PRESETS, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved, type AgentMode, type AgentSettings, type Provider } from "./settings.ts";
 import { chatRequestBody, sendModelRequest } from "./request.ts";
 import { readOpenNote, releaseEditorSave, writeOpenNote, type OpenEditor } from "./note-write.ts";
-import { followAnimYields, followStepTop, scrollDecision, type FollowState } from "./scroll-follow.ts";
+import { followAnimStartLast, followAnimYields, followStepTop, isOwnScroll, scrollDecision, type FollowState } from "./scroll-follow.ts";
 import { dispatchTool, type VaultFs, type WebHttp } from "./vault.ts";
 
 const VIEW = "obsidian-agent";
@@ -876,8 +876,19 @@ class AgentView extends ItemView {
    * visibly трясётся; плавное подтягивание превращает телепорты в glide.
    */
   private followAnim = false;
-  /** `scrollTop`, который цикл поставил в прошлый кадр: отличает свой скролл от пользовательского. */
+  /**
+   * База уступки текущего запуска цикла: на старте — `scrollTop` в момент
+   * запуска, дальше — позиция прошлого кадра. После клампа база уже
+   * зажатая, поэтому цикл не залипает; PageUp до первого кадра виден как
+   * сдвиг и цикл уступает.
+   */
   private followAnimLast = -1;
+  /**
+   * Последняя программная установка `scrollTop` (шаг цикла или snap).
+   * Живёт после остановки цикла: по ней узнаётся хвост своего события.
+   * `-1` — программных установок ещё не было.
+   */
+  private programmaticScrollTop = -1;
   /** Дескриптор rAF-цикла следования; null — цикл не запущен. */
   private followAnimRaf: number | null = null;
   /** Узлы черновика потокового ответа: точечно обновляются без полной перерисовки. */
@@ -1045,14 +1056,18 @@ class AgentView extends ItemView {
   private readonly onLogScroll = () => {
     const log = this.logEl;
     if (!log) return;
-    // Собственный скролл цикла следования (значение совпало с поставленным
-    // им в прошлый кадр) — намерение не выражает. Чужое значение во время
-    // цикла — скроллит пользователь: прерываем скольжение, решение дальше
-    // принимает `scrollDecision`. `followAnimLast >= 0` — страж от сентинела:
-    // до первого кадра цикла сравнивать не с чем, и чужое событие при
-    // `scrollTop = 0` не должно засчитаться как своё (|0 - (-1)| <= 1).
-    const own =
-      this.followAnim && this.followAnimLast >= 0 && Math.abs(log.scrollTop - this.followAnimLast) <= 1;
+    // Своё — хвост программной установки, пока следование включено и
+    // позиция не уехала вверх. Совпадение с прошлой установкой само по
+    // себе не делает событие своим: иначе отмотка на 1 px глотается, а
+    // возврат в старый низ не возобновляет флаг. Чужое значение во время
+    // цикла — скроллит не цикл: прерываем скольжение, решение дальше
+    // принимает `scrollDecision`.
+    const own = isOwnScroll({
+      scrollTop: log.scrollTop,
+      lastScrollTop: this.follow.lastScrollTop,
+      programmaticTop: this.programmaticScrollTop,
+      tailFollow: this.follow.tailFollow,
+    });
     if (this.followAnim && !own) this.stopFollowAnim();
     // Клампингом считается только чужое событие в ожидаемой позиции зажима:
     // флаг потребляет ровно оно. Прочие чужие события (отмотка пользователя,
@@ -1180,7 +1195,10 @@ class AgentView extends ItemView {
     // цикла (`scrollHeight`) динамическая и сама покрывает новые чанки.
     if (this.followAnim) return;
     this.followAnim = true;
-    this.followAnimLast = -1;
+    // База — текущая позиция, не `-1` и не низ прошлого запуска: после
+    // клампа первый кадр не уступает уже зажатому низу, а PageUp до rAF
+    // сдвигает `scrollTop` относительно этой базы и цикл уступает.
+    this.followAnimLast = followAnimStartLast(log.scrollTop);
     this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
   }
 
@@ -1204,6 +1222,9 @@ class AgentView extends ItemView {
     // изменилось), а старое `lastScrollTop` спутало бы направление
     // следующей пользовательской отмотки.
     this.follow = { ...this.follow, lastScrollTop: log.scrollTop };
+    // Программная позиция запоминается и после snap: хвост этого события
+    // должен читаться как свой, даже когда цикл уже остановлен.
+    this.programmaticScrollTop = log.scrollTop;
   }
 
   /** Кадр цикла следования: тянет `scrollTop` к низу долей кадра. */
@@ -1231,7 +1252,11 @@ class AgentView extends ItemView {
       return;
     }
     this.followAnimLast = next;
+    this.programmaticScrollTop = next;
     log.scrollTop = next;
+    // lastScrollTop двигаем сразу: иначе опоздавшее scroll-событие оставит
+    // его на прошлом шаге, и отмотка на 1 px не пройдёт порог уменьшения.
+    this.follow = { ...this.follow, lastScrollTop: log.scrollTop };
     this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
   };
 

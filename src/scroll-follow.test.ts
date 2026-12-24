@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { followAnimYields, followStepTop, scrollDecision, type FollowState, type ScrollEvent } from "./scroll-follow.ts";
+import { followAnimStartLast, followAnimYields, followStepTop, isOwnScroll, scrollDecision, type FollowState, type ScrollEvent } from "./scroll-follow.ts";
 
 const SLACK = 80;
 
@@ -61,18 +61,38 @@ describe("scrollDecision: отмотка пользователя", () => {
   });
 
   it("рост контента между событиями не считается отмоткой", () => {
-    // Позиция не менялась (контент вырос снизу, scroll-событий не было),
-    // затем пользователь сдвинулся на пиксель вниз: gap большой, но это
-    // не отмотка вверх — решение по геометрии, а не сброс направления.
+    // Позиция не менялась: рост контента сам по себе не отмотка и не
+    // возврат вниз, поэтому выключенное следование не включается.
     const s = scrollDecision({ tailFollow: false, lastScrollTop: 500 }, ev({ scrollTop: 500, maxScroll: 700 }));
     assert.equal(s.tailFollow, false); // 200 px до низа — не у низа
     const near = scrollDecision({ tailFollow: false, lastScrollTop: 500 }, ev({ scrollTop: 500, maxScroll: 560 }));
-    assert.equal(near.tailFollow, true); // 60 px до низа — у низа
+    assert.equal(near.tailFollow, false); // без движения вниз следование не возобновляется
+  });
+
+  it("рост контента при включённом следовании не сбрасывает флаг", () => {
+    const s = scrollDecision(
+      { tailFollow: true, lastScrollTop: 500 },
+      ev({ scrollTop: 500, maxScroll: 700 }),
+    );
+    assert.equal(s.tailFollow, true);
+  });
+
+  it("чужое событие не у низа не выключает уже включённое следование", () => {
+    const s = scrollDecision(
+      { tailFollow: true, lastScrollTop: 500 },
+      ev({ scrollTop: 520, maxScroll: 700 }),
+    );
+    assert.equal(s.tailFollow, true);
   });
 
   it("микро-дрожание вниз внутри 0.5 px не считается отмоткой", () => {
     const s = scrollDecision({ tailFollow: false, lastScrollTop: 500 }, ev({ scrollTop: 499.7, maxScroll: 500 }));
-    assert.equal(s.tailFollow, true);
+    assert.equal(s.tailFollow, false);
+  });
+
+  it("событие у низа без движения вниз не возобновляет следование", () => {
+    const s = scrollDecision({ tailFollow: false, lastScrollTop: 500 }, ev({ scrollTop: 500, maxScroll: 500 }));
+    assert.equal(s.tailFollow, false);
   });
 });
 
@@ -118,10 +138,111 @@ describe("followStepTop", () => {
   });
 });
 
+describe("isOwnScroll", () => {
+  it("хвост программной установки при включённом следовании — своё", () => {
+    assert.equal(
+      isOwnScroll({ scrollTop: 1000, lastScrollTop: 1000, programmaticTop: 1000, tailFollow: true }),
+      true,
+    );
+    assert.equal(
+      isOwnScroll({ scrollTop: 1000.5, lastScrollTop: 980, programmaticTop: 1000, tailFollow: true }),
+      true,
+    );
+  });
+
+  it("до первой программной установки событие своим не считается", () => {
+    assert.equal(
+      isOwnScroll({ scrollTop: 0, lastScrollTop: -1, programmaticTop: -1, tailFollow: true }),
+      false,
+    );
+  });
+
+  it("отмотка на 1 px после остановки цикла не своё и снимает следование", () => {
+    const own = isOwnScroll({
+      scrollTop: 999,
+      lastScrollTop: 1000,
+      programmaticTop: 1000,
+      tailFollow: true,
+    });
+    assert.equal(own, false, "1 px вверх не должен глотаться допуском совпадения");
+    const s = scrollDecision(
+      { tailFollow: true, lastScrollTop: 1000 },
+      ev({ scrollTop: 999, maxScroll: 1000, own }),
+    );
+    assert.equal(s.tailFollow, false);
+  });
+
+  it("отмотка на 1 px после snap тоже снимает следование", () => {
+    const own = isOwnScroll({
+      scrollTop: 499,
+      lastScrollTop: 500,
+      programmaticTop: 500,
+      tailFollow: true,
+    });
+    assert.equal(own, false);
+    const s = scrollDecision(
+      { tailFollow: true, lastScrollTop: 500 },
+      ev({ scrollTop: 499, maxScroll: 500, own }),
+    );
+    assert.equal(s.tailFollow, false);
+  });
+
+  it("возврат точно к прошлой программной позиции возобновляет следование", () => {
+    const own = isOwnScroll({
+      scrollTop: 1000,
+      lastScrollTop: 880,
+      programmaticTop: 1000,
+      tailFollow: false,
+    });
+    assert.equal(own, false, "посадка в старый низ после отключения флага — не своё событие");
+    const s = scrollDecision(
+      { tailFollow: false, lastScrollTop: 880 },
+      ev({ scrollTop: 1000, maxScroll: 1000, own }),
+    );
+    assert.equal(s.tailFollow, true);
+  });
+
+  it("кламп вниз не считается своим событием", () => {
+    assert.equal(
+      isOwnScroll({ scrollTop: 960, lastScrollTop: 1000, programmaticTop: 1000, tailFollow: true }),
+      false,
+    );
+  });
+
+  it("отмотка на 1 px не своя, даже если lastScrollTop отстаёт на кадр", () => {
+    const own = isOwnScroll({
+      scrollTop: 1199,
+      lastScrollTop: 1199,
+      programmaticTop: 1200,
+      tailFollow: true,
+    });
+    assert.equal(own, false, "1 px от программной точки не должен глотаться отставанием lastScrollTop");
+    const s = scrollDecision(
+      { tailFollow: true, lastScrollTop: 1200 },
+      ev({ scrollTop: 1199, maxScroll: 1200, own }),
+    );
+    assert.equal(s.tailFollow, false);
+  });
+});
+
 describe("followAnimYields", () => {
-  it("первый кадр цикла не уступает: сравнивать не с чем", () => {
-    // lastSet < 0 — цикл ещё ничего не ставил, отступать не от чего.
+  it("первый кадр без базы не уступает: сравнивать не с чем", () => {
+    // lastSet < 0 — базы нет, отступать не от чего.
     assert.equal(followAnimYields(1000, -1), false);
+  });
+
+  it("новый запуск берёт базой текущий scrollTop, а не прошлый низ", () => {
+    assert.equal(followAnimStartLast(960), 960);
+    assert.equal(followAnimStartLast(1000), 1000);
+    // После клампа база уже зажатая позиция: первый кадр не залипает.
+    assert.equal(followAnimYields(960, followAnimStartLast(960)), false);
+    // Старый низ базой нового запуска быть не должен.
+    assert.equal(followAnimYields(960, 1000), true);
+  });
+
+  it("PageUp до первого кадра заставляет цикл уступить", () => {
+    const start = followAnimStartLast(1000);
+    assert.equal(followAnimYields(960, start), true);
   });
 
   it("позиция совпала с последней установкой — цикл продолжает", () => {

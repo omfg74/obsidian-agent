@@ -8,11 +8,18 @@
  * - Собственный скролл цикла следования (`own`) и клампинг браузера после
  *   программного удаления узлов (`clamp`) не выражают намерение
  *   пользователя и флаг следования не меняют;
+ * - `own` — хвост последней программной установки, пока следование ещё
+ *   включено и позиция не уехала вверх: отмотка даже на 1 px своим
+ *   событием не считается, а возврат к той же точке после отключения
+ *   следования своим не является и может снова включить флаг;
  * - рост контента позицию не меняет и scroll-событий не шлёт, поэтому
  *   уменьшение `scrollTop` между событиями — всегда отмотка пользователя
  *   вверх: она отключает следование при любом размере, даже 1 px;
- * - скролл вниз (или без движения) включает следование, только если
- *   позиция у низа в пределах `slackPx`.
+ * - возврат вниз у низа (запас `slackPx`) возобновляет следование:
+ *   запас включает его, но не выключает;
+ * - если позиция не у низа и отмотки вверх не было, прежний `tailFollow`
+ *   сохраняется: чужое или запоздавшее событие с зазором ≥ `slackPx`
+ *   уже включённое следование не сбрасывает.
  */
 
 export interface FollowState {
@@ -34,19 +41,58 @@ export interface ScrollEvent {
   slackPx: number;
 }
 
+export interface OwnScrollInput {
+  scrollTop: number;
+  /** `scrollTop` прошлого события; -1 — событий ещё не было. */
+  lastScrollTop: number;
+  /** Последняя программная установка `scrollTop`; -1 — ещё не было. */
+  programmaticTop: number;
+  /** Пока следование выключено, совпадение с прошлой установкой — не своё. */
+  tailFollow: boolean;
+}
+
+/**
+ * Своё scroll-событие: хвост программной установки, а не жест пользователя.
+ * Совпадение с последней установкой само по себе недостаточно: отмотка
+ * вверх даже на 1 px снимает следование, а посадка в ту же точку после
+ * отключения флага должна пройти через `scrollDecision` как возврат вниз.
+ */
+export function isOwnScroll(input: OwnScrollInput, tolerancePx = 1): boolean {
+  if (!input.tailFollow) return false;
+  if (input.programmaticTop < 0) return false;
+  if (Math.abs(input.scrollTop - input.programmaticTop) > tolerancePx) return false;
+  // Отмотка от самой программной точки, даже если lastScrollTop ещё
+  // отстаёт на кадр и не видит уменьшение.
+  if (input.scrollTop < input.programmaticTop - 0.5) return false;
+  if (input.lastScrollTop >= 0 && input.scrollTop < input.lastScrollTop - 0.5) return false;
+  return true;
+}
+
 /** Обработка одного scroll-события; состояние возвращается новым. */
 export function scrollDecision(state: FollowState, ev: ScrollEvent): FollowState {
   const moved: FollowState = { tailFollow: state.tailFollow, lastScrollTop: ev.scrollTop };
   if (ev.own || ev.clamp) return moved;
-  // Отмотка вверх: scrollTop уменьшился (рост контента сюда не попадает —
-  // он событий не шлёт). Любая отмотка снимает следование.
+  // Отмотка вверх: scrollTop уменьшился. Любая отмотка снимает следование.
   if (state.lastScrollTop >= 0 && ev.scrollTop < state.lastScrollTop - 0.5) {
     return { tailFollow: false, lastScrollTop: ev.scrollTop };
   }
-  // Скролл вниз или вверх не было (первое событие, рост контента): решение
-  // по геометрии «у низа».
   const atBottom = ev.maxScroll - ev.scrollTop < ev.slackPx;
-  return { tailFollow: atBottom, lastScrollTop: ev.scrollTop };
+  // Первое событие без истории: направления ещё нет, решаем по геометрии.
+  if (state.lastScrollTop < 0) {
+    return { tailFollow: atBottom, lastScrollTop: ev.scrollTop };
+  }
+  // У низа — возобновляем следование только если уже следуем или позиция
+  // реально ушла вниз: событие без движения после колеса вверх не должно
+  // снова включить флаг. Не у низа — оставляем прежний флаг.
+  // Запас slackPx больше не выключает уже включённое следование.
+  if (atBottom) {
+    const returnedDown = ev.scrollTop > state.lastScrollTop + 0.5;
+    if (state.tailFollow || returnedDown) {
+      return { tailFollow: true, lastScrollTop: ev.scrollTop };
+    }
+    return moved;
+  }
+  return moved;
 }
 
 /**
@@ -67,9 +113,19 @@ export function followStepTop(top: number, max: number, factor = 0.3): number | 
  * нельзя: цикл тянул бы отмотку обратно, а его собственное событие
  * засчиталось бы как «своё», отмотка терялась бы, а перетягивание
  * выглядело бы дёрганьем. Цикл останавливается, решение примет
- * scroll-событие. `lastSet < 0` — цикл ещё ничего не ставил в этом
- * запуске, сравнивать не с чем.
+ * scroll-событие. `lastSet < 0` — цикл ещё ничего не ставил и базы нет.
+ * Новый запуск обязан взять базой текущий `scrollTop`: после клампа это
+ * уже зажатая позиция, а PageUp до первого кадра тогда виден как сдвиг.
  */
 export function followAnimYields(top: number, lastSet: number, tolerancePx = 1): boolean {
   return lastSet >= 0 && Math.abs(top - lastSet) > tolerancePx;
+}
+
+/**
+ * База уступки нового запуска цикла: текущая позиция лога, а не `-1` и не
+ * установка прошлого запуска. Иначе первый кадр либо слеп к PageUp, либо
+ * залипает после клампа на старом низе.
+ */
+export function followAnimStartLast(scrollTop: number): number {
+  return scrollTop;
 }

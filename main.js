@@ -2313,6 +2313,14 @@ async function writeOpenNote(editors, store, content) {
 }
 
 // src/scroll-follow.ts
+function isOwnScroll(input, tolerancePx = 1) {
+  if (!input.tailFollow) return false;
+  if (input.programmaticTop < 0) return false;
+  if (Math.abs(input.scrollTop - input.programmaticTop) > tolerancePx) return false;
+  if (input.scrollTop < input.programmaticTop - 0.5) return false;
+  if (input.lastScrollTop >= 0 && input.scrollTop < input.lastScrollTop - 0.5) return false;
+  return true;
+}
 function scrollDecision(state, ev) {
   const moved = { tailFollow: state.tailFollow, lastScrollTop: ev.scrollTop };
   if (ev.own || ev.clamp) return moved;
@@ -2320,7 +2328,17 @@ function scrollDecision(state, ev) {
     return { tailFollow: false, lastScrollTop: ev.scrollTop };
   }
   const atBottom = ev.maxScroll - ev.scrollTop < ev.slackPx;
-  return { tailFollow: atBottom, lastScrollTop: ev.scrollTop };
+  if (state.lastScrollTop < 0) {
+    return { tailFollow: atBottom, lastScrollTop: ev.scrollTop };
+  }
+  if (atBottom) {
+    const returnedDown = ev.scrollTop > state.lastScrollTop + 0.5;
+    if (state.tailFollow || returnedDown) {
+      return { tailFollow: true, lastScrollTop: ev.scrollTop };
+    }
+    return moved;
+  }
+  return moved;
 }
 function followStepTop(top, max, factor = 0.3) {
   if (max - top <= 0.5) return null;
@@ -2328,6 +2346,9 @@ function followStepTop(top, max, factor = 0.3) {
 }
 function followAnimYields(top, lastSet, tolerancePx = 1) {
   return lastSet >= 0 && Math.abs(top - lastSet) > tolerancePx;
+}
+function followAnimStartLast(scrollTop) {
+  return scrollTop;
 }
 
 // src/replace.ts
@@ -3606,8 +3627,19 @@ var AgentView = class extends import_obsidian.ItemView {
      * visibly трясётся; плавное подтягивание превращает телепорты в glide.
      */
     this.followAnim = false;
-    /** `scrollTop`, который цикл поставил в прошлый кадр: отличает свой скролл от пользовательского. */
+    /**
+     * База уступки текущего запуска цикла: на старте — `scrollTop` в момент
+     * запуска, дальше — позиция прошлого кадра. После клампа база уже
+     * зажатая, поэтому цикл не залипает; PageUp до первого кадра виден как
+     * сдвиг и цикл уступает.
+     */
     this.followAnimLast = -1;
+    /**
+     * Последняя программная установка `scrollTop` (шаг цикла или snap).
+     * Живёт после остановки цикла: по ней узнаётся хвост своего события.
+     * `-1` — программных установок ещё не было.
+     */
+    this.programmaticScrollTop = -1;
     /** Дескриптор rAF-цикла следования; null — цикл не запущен. */
     this.followAnimRaf = null;
     /** Узлы черновика потокового ответа: точечно обновляются без полной перерисовки. */
@@ -3618,7 +3650,12 @@ var AgentView = class extends import_obsidian.ItemView {
     this.onLogScroll = () => {
       const log = this.logEl;
       if (!log) return;
-      const own = this.followAnim && this.followAnimLast >= 0 && Math.abs(log.scrollTop - this.followAnimLast) <= 1;
+      const own = isOwnScroll({
+        scrollTop: log.scrollTop,
+        lastScrollTop: this.follow.lastScrollTop,
+        programmaticTop: this.programmaticScrollTop,
+        tailFollow: this.follow.tailFollow
+      });
       if (this.followAnim && !own) this.stopFollowAnim();
       const clamp2 = !own && this.clampExpected && Math.abs(log.scrollTop - this.clampExpectedTop) <= 1;
       if (clamp2) {
@@ -3683,7 +3720,9 @@ var AgentView = class extends import_obsidian.ItemView {
         return;
       }
       this.followAnimLast = next;
+      this.programmaticScrollTop = next;
       log.scrollTop = next;
+      this.follow = { ...this.follow, lastScrollTop: log.scrollTop };
       this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
     };
     this.closeMenus = (event) => {
@@ -3897,7 +3936,7 @@ var AgentView = class extends import_obsidian.ItemView {
     this.follow = { ...this.follow, tailFollow: true };
     if (this.followAnim) return;
     this.followAnim = true;
-    this.followAnimLast = -1;
+    this.followAnimLast = followAnimStartLast(log.scrollTop);
     this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
   }
   /**
@@ -3916,6 +3955,7 @@ var AgentView = class extends import_obsidian.ItemView {
     this.stopFollowAnim();
     log.scrollTop = log.scrollHeight;
     this.follow = { ...this.follow, lastScrollTop: log.scrollTop };
+    this.programmaticScrollTop = log.scrollTop;
   }
   stopFollowAnim() {
     this.followAnim = false;
