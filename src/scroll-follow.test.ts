@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { followAnimStartLast, followAnimYields, followShouldResume, followStepTop, isOwnScroll, scrollDecision, type FollowState, type ScrollEvent } from "./scroll-follow.ts";
+import { followAnimStartLast, followAnimYields, followShouldResume, followStepTop, isOwnScroll, nearLogBottom, scrollDecision, type FollowState, type ScrollEvent } from "./scroll-follow.ts";
 
 const SLACK = 80;
 
@@ -286,5 +286,25 @@ describe("followShouldResume", () => {
 
   it("после отмотки пользователя следование не возобновляется", () => {
     assert.equal(followShouldResume(false, 2340, false), false);
+  });
+});
+
+describe("nearLogBottom", () => {
+  it("у низа и в пределах запаса следование держится", () => {
+    assert.equal(nearLogBottom(1000, 500, 500, SLACK), true);
+    assert.equal(nearLogBottom(1000, 421, 500, SLACK), true);
+  });
+
+  it("на пороге запаса следование уже не держится", () => {
+    assert.equal(nearLogBottom(1000, 420, 500, SLACK), false);
+  });
+
+  it("кламп на несколько пикселей у низа оставляет лог у низа", () => {
+    // Высота сжалась, браузер зажал scrollTop: зазор снова около нуля.
+    assert.equal(nearLogBottom(997, 497, 500, SLACK), true);
+  });
+
+  it("рост текста без сдвига позиции уводит зазор за порог", () => {
+    assert.equal(nearLogBottom(1200, 500, 500, SLACK), false);
   });
 });

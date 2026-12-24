@@ -10,7 +10,7 @@ import { capacitorOptions, httpRoute, readHttpResult, withDeadline, type HttpIni
 import { AGENT_MODES, assignProviderBase, chatCompletionsUrl, freshSettings, HISTORY_KEEP_MAX, HISTORY_KEEP_MIN, MAX_STEPS, modelsEndpoint, newProviderId, parseHistoryKeepInput, presetById, PROVIDER_PRESETS, providerCanList, providerFromPreset, providerLabel, requestHeaders, settingsFromSaved, type AgentMode, type AgentSettings, type Provider } from "./settings.ts";
 import { chatRequestBody, sendModelRequest } from "./request.ts";
 import { readOpenNote, releaseEditorSave, writeOpenNote, type OpenEditor } from "./note-write.ts";
-import { followAnimStartLast, followAnimYields, followShouldResume, followStepTop, isOwnScroll, scrollDecision, type FollowState } from "./scroll-follow.ts";
+import { followAnimStartLast, followAnimYields, followShouldResume, followStepTop, isOwnScroll, nearLogBottom, scrollDecision, type FollowState } from "./scroll-follow.ts";
 import { dispatchTool, type VaultFs, type WebHttp } from "./vault.ts";
 
 const VIEW = "obsidian-agent";
@@ -1178,50 +1178,21 @@ class AgentView extends ItemView {
     }, 250);
   }
 
+  /** Лог в пределах запаса до низа: пользователь не отматывал вверх. */
+  private logNearBottom() {
+    const log = this.logEl;
+    if (!log) return false;
+    return nearLogBottom(log.scrollHeight, log.scrollTop, log.clientHeight, LOG_BOTTOM_SLACK_PX);
+  }
+
   /**
-   * Программно прижимает лог к низу и синхронно возобновляет следование.
-   * Притягивание плавное: rAF-цикл тянет `scrollTop` к низу долями кадра.
-   * Мгновенный `scrollTop = scrollHeight` на каждый чанк телепортировал
-   * текст на 1–2 строки с замираниями между чанками — это и выглядело
-   * как тряска; плавное подтягивание превращает телепорты в скольжение.
+   * Программно прижимает лог к низу. Как в релизах до плавного следования:
+   * мгновенный snap, без rAF-цикла. Флаг `tailFollow` после клампа и гонок
+   * scroll-событий часто оставался false, и черновик уезжал ниже видимой
+   * области.
    */
   private scrollToLogBottom() {
-    const log = this.logEl;
-    if (!log) return;
-    // Страховка гонок вне колеса: позиция уже уехала вверх (перетаскивание
-    // полосы прокрутки, PageUp/стрелки), а её scroll-событие ещё не пришло —
-    // флаг устарел. Не возобновляем следование и не запускаем цикл: намерение
-    // обработает событие, цикл остановит `followAnimYields`. Клампинг — не
-    // отмотка: при взведённой защите проверку пропускаем.
-    if (
-      !this.clampExpected &&
-      this.follow.lastScrollTop >= 0 &&
-      log.scrollTop < this.follow.lastScrollTop - 0.5
-    ) {
-      return;
-    }
-    // Флаги ставятся синхронно: событие scroll может не прийти (контент
-    // ниже вьюпорта) или опоздать к отложенному доскроллу (микрозадачи
-    // раньше событий). `clampExpected` здесь НЕ сбрасываем: флаг потребляет
-    // само кламп-событие (по позиции зажима), а сброс здесь оставлял
-    // законное кламп-событие без метки — оно читалось бы как отмотка
-    // пользователя и роняло следование в конце хода.
-    this.follow = { ...this.follow, tailFollow: true };
-    // Цикл уже тянет к низу — новый вызов ничего не добавляет: цель
-    // цикла (`scrollHeight`) динамическая и сама покрывает новые чанки.
-    // Если кламп уже сдвинул `scrollTop`, текущий цикл на следующем
-    // кадре уступит и остановится: такой запуск устарел, его нужно
-    // перезапустить с новой базы, иначе доскролл Markdown ничего не сделает.
-    if (this.followAnim) {
-      if (!followAnimYields(log.scrollTop, this.followAnimLast)) return;
-      this.stopFollowAnim();
-    }
-    this.followAnim = true;
-    // База — текущая позиция, не `-1` и не низ прошлого запуска: после
-    // клампа первый кадр не уступает уже зажатому низу, а PageUp до rAF
-    // сдвигает `scrollTop` относительно этой базы и цикл уступает.
-    this.followAnimLast = followAnimStartLast(log.scrollTop);
-    this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
+    this.snapLogBottom();
   }
 
   /**
@@ -1370,9 +1341,9 @@ class AgentView extends ItemView {
     if (pending.length > 0) {
       void Promise.all(pending).then(() => {
         if (paintId !== this.logPaint || !this.logEl) return;
-        // Доскролл гаснет, если пользователь отмотал вверх, пока
-        // исторические строки рендерились.
-        if (!this.follow.tailFollow) return;
+        // Markdown вырос после первого snap: зазор уже может быть больше
+        // порога. Не тянем вниз только если пользователь сам ушёл вверх.
+        if (!this.follow.tailFollow && !this.logNearBottom()) return;
         this.snapLogBottom();
       });
     }
@@ -1418,11 +1389,12 @@ class AgentView extends ItemView {
       if (spin !== log.lastElementChild) log.appendChild(spin);
       return;
     }
+    const follow = this.logNearBottom();
     log.createDiv({ cls: "agent-spin", attr: { "aria-label": "агент работает" } });
     // Спиннер встаёт под видимой частью: при следовании дотягиваем лог
     // вниз, иначе при заполненном логе (сжатие, автосжатие перед ответом)
     // единственный признак работы не виден всё ожидание.
-    if (this.follow.tailFollow) this.scrollToLogBottom();
+    if (follow) this.scrollToLogBottom();
   }
 
   /**
@@ -1445,10 +1417,9 @@ class AgentView extends ItemView {
     const anchor = this.draftHost?.isConnected
       ? this.draftHost
       : log.querySelector<HTMLElement>(":scope > .agent-spin");
-    // «Была внизу» — флаг по событиям scroll, а не снимок scrollTop:
-    // клампинг при уменьшении высоты лога (удаление черновика/спиннера)
-    // иначе выглядел бы как отмотка пользователя.
-    const follow = this.follow.tailFollow;
+    // «Был внизу» запоминаем до вставки: новая строка иначе вытолкнет
+    // лог больше чем на порог, и следование отключится.
+    const follow = this.logNearBottom();
     const paintId = this.logPaint;
     const { entry, rendered } = this.createLineEntry(log, line, paintId);
     if (anchor && entry !== anchor) log.insertBefore(entry, anchor);
@@ -1458,7 +1429,9 @@ class AgentView extends ItemView {
       void rendered.then(() => {
         if (paintId !== this.logPaint || !this.logEl) return;
         // Пользователь отмотал вверх, пока строка рендерилась, — не тянем вниз.
-        if (!this.follow.tailFollow) return;
+        // После snap Markdown может вырасти больше порога: это ещё следование.
+        if (!follow) return;
+        if (!this.follow.tailFollow && !this.logNearBottom()) return;
         this.scrollToLogBottom();
       });
     }
@@ -1482,11 +1455,9 @@ class AgentView extends ItemView {
       if (host) this.withClampGuard(() => host.remove());
       return;
     }
-    // «Был внизу» — флаг следования (обновляется по событиям scroll), а не
-    // снимок геометрии: при плавном следовании лог намеренно ещё не у низа,
-    // и крупный чанк выталкивает позицию дальше — снимок отключил бы
-    // следование посреди скольжения.
-    const follow = this.follow.tailFollow;
+    // «Был внизу» запоминаем до обновления текста: крупный чанк иначе
+    // вытолкнул бы лог больше чем на порог, и следование бы отключилось.
+    const follow = this.logNearBottom();
     if (!this.draftHost?.isConnected || !this.draftLine?.isConnected) {
       // Спиннер ищем запросом, как в syncSpinner/appendRenderedLine, до
       // вставки: позиция не зависит от того, последний ли он ребёнок.

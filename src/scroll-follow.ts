@@ -140,3 +140,17 @@ export function followAnimStartLast(scrollTop: number): number {
 export function followShouldResume(tailFollow: boolean, gap: number, animRunning: boolean): boolean {
   return tailFollow && !animRunning && gap > 0.5;
 }
+
+/**
+ * Пользователь у низа лога: зазор меньше запаса. Решение по геометрии,
+ * а не по липкому флагу: кламп на несколько пикселей у низа оставляет
+ * зазор около нуля, и следование не должно от этого отключаться.
+ */
+export function nearLogBottom(
+  scrollHeight: number,
+  scrollTop: number,
+  clientHeight: number,
+  slackPx: number,
+): boolean {
+  return scrollHeight - scrollTop - clientHeight < slackPx;
+}
