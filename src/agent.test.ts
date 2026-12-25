@@ -412,7 +412,7 @@ test("хвост со списанием не затирает текст пла
   const turn = readTurnText(text);
   assert.equal(turn.content, "Всё работает");
   assert.equal(turn.finishReason, "stop");
-  assert.deepEqual(turn.usage, { prompt: 8, completion: 2 });
+  assert.deepEqual(turn.usage, { prompt: 8, completion: 2, cost: 0.01 });
 });
 
 test("поздний кусок с ответом не затирает вход всего чата", () => {
@@ -424,7 +424,7 @@ test("поздний кусок с ответом не затирает вход
   ].join("\n");
   const turn = readTurnText(text);
   assert.equal(turn.content, "а");
-  assert.deepEqual(turn.usage, { prompt: 5000, completion: 2132 });
+  assert.deepEqual(turn.usage, { prompt: 5000, completion: 2132, cost: null });
 });
 
 test("поток из одних пустых choices остаётся ошибкой", () => {
@@ -462,7 +462,7 @@ test("целый json читается тем же разбором", () => {
   }));
   assert.equal(turn.content, "ок");
   assert.equal(turn.finishReason, "stop");
-  assert.deepEqual(turn.usage, { prompt: 3, completion: 1 });
+  assert.deepEqual(turn.usage, { prompt: 3, completion: 1, cost: null });
 });
 
 test("нет usage и битый usage не становятся нулём токенов", () => {
@@ -483,7 +483,61 @@ test("нет usage и битый usage не становятся нулём то
     choices: [{ finish_reason: "stop", message: { content: "ок" } }],
     usage: { prompt_tokens: 0, completion_tokens: 0 },
   }));
-  assert.deepEqual(empty.usage, { prompt: 0, completion: 0 });
+  assert.deepEqual(empty.usage, { prompt: 0, completion: 0, cost: null });
+});
+
+test("cost из SSE-события попадает в usage, побеждает последнее значение", () => {
+  const text = [
+    'data: {"choices":[{"finish_reason":null,"delta":{"content":"ок"}}],"usage":{"prompt_tokens":10,"completion_tokens":5}}',
+    'data: {"choices":[],"cost":"0.0012"}',
+    'data: {"choices":[{"finish_reason":"stop","delta":{}}]}',
+    'data: {"choices":[],"cost":0.0034}',
+    "data: [DONE]",
+  ].join("\n");
+  const turn = readTurnText(text);
+  assert.equal(turn.content, "ок");
+  assert.deepEqual(turn.usage, { prompt: 10, completion: 5, cost: 0.0034 });
+});
+
+test("cost 0 принимается, битый, отрицательный и отсутствующий дают null", () => {
+  const zero = readTurnText([
+    'data: {"choices":[{"finish_reason":"stop","delta":{"content":"ок"}}]}',
+    'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"cost":0}}',
+    "data: [DONE]",
+  ].join("\n"));
+  assert.deepEqual(zero.usage, { prompt: 1, completion: 1, cost: 0 });
+  const broken = readTurnText([
+    'data: {"choices":[{"finish_reason":"stop","delta":{"content":"ок"}}]}',
+    'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"cost":"много"}}',
+    "data: [DONE]",
+  ].join("\n"));
+  assert.equal(broken.content, "ок", "битая стоимость поток не ломает");
+  assert.deepEqual(broken.usage, { prompt: 1, completion: 1, cost: null });
+  const negative = readTurnText([
+    'data: {"choices":[{"finish_reason":"stop","delta":{"content":"ок"}}]}',
+    'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1},"cost":-1}',
+    "data: [DONE]",
+  ].join("\n"));
+  assert.deepEqual(negative.usage, { prompt: 1, completion: 1, cost: null });
+});
+
+test("cost в теле JSON-ответа читается и приоритетнее usage", () => {
+  const fromBody = readTurn({
+    choices: [{ finish_reason: "stop", message: { content: "ок" } }],
+    usage: { prompt_tokens: 3, completion_tokens: 1, cost: 0.5 },
+    cost: 0.25,
+  });
+  assert.deepEqual(fromBody.usage, { prompt: 3, completion: 1, cost: 0.25 });
+  const usageOnly = readTurn({
+    choices: [{ finish_reason: "stop", message: { content: "ок" } }],
+    usage: { prompt_tokens: 3, completion_tokens: 1, cost: 0.5 },
+  });
+  assert.deepEqual(usageOnly.usage, { prompt: 3, completion: 1, cost: 0.5 });
+  const none = readTurn({
+    choices: [{ finish_reason: "stop", message: { content: "ок" } }],
+    usage: { prompt_tokens: 3, completion_tokens: 1 },
+  });
+  assert.deepEqual(none.usage, { prompt: 3, completion: 1, cost: null });
 });
 
 test("ошибка внутри потока не прячется", () => {
@@ -543,7 +597,7 @@ test("TurnReader на полном потоке даёт тот же ответ,
   assert.deepEqual(reader.finish(), expected);
   assert.equal(expected.content, "Привет, ");
   assert.equal(expected.finishReason, "stop");
-  assert.deepEqual(expected.usage, { prompt: 7, completion: 9 });
+  assert.deepEqual(expected.usage, { prompt: 7, completion: 9, cost: null });
   assert.deepEqual(expected.tool_calls?.map((call) => call.function.name), ["read_note", "append_note"]);
   assert.equal(expected.tool_calls?.[0].function.arguments, '{"path":"a.md"}');
   assert.equal(expected.tool_calls?.[1].function.arguments, '{"text":"привет"}');

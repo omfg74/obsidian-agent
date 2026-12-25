@@ -21,16 +21,23 @@ export interface Session {
   summary: string;
   imagesOmitted: boolean;
   contextUsed: number | null;
+  /** Стоимость последнего запроса в валюте, как её вернул провайдер. */
+  contextCost: number | null;
 }
 
 export function newSession(): Session {
-  return { id: newProviderId(), title: "чат", lines: [], history: [], summary: "", imagesOmitted: false, contextUsed: null };
+  return { id: newProviderId(), title: "чат", lines: [], history: [], summary: "", imagesOmitted: false, contextUsed: null, contextCost: null };
 }
 
 export function contextLabel(used: number, limit: number | null): string {
   const text = groupDigits(used);
   if (limit === null) return text;
   return text + " / " + groupDigits(limit);
+}
+
+/** Стоимость для UI: «$0» для явного нуля, иначе до 6 знаков после запятой. */
+export function costLabel(cost: number): string {
+  return "$" + String(parseFloat(cost.toFixed(6)));
 }
 
 /**
@@ -83,6 +90,7 @@ export function sessionForSave(session: Session): Session {
     history: trimmed.history,
     imagesOmitted: session.imagesOmitted || stored.imagesOmitted,
     contextUsed: stored.imagesOmitted || trimmed.droppedTurns > 0 ? null : session.contextUsed,
+    contextCost: stored.imagesOmitted || trimmed.droppedTurns > 0 ? null : session.contextCost,
   };
 }
 
@@ -121,12 +129,19 @@ function readSession(item: unknown, trusted: boolean): Session {
     summary: typeof row.summary === "string" ? row.summary : "",
     imagesOmitted: row.imagesOmitted,
     contextUsed: trusted ? readContextUsed(row.contextUsed) : null,
+    contextCost: trusted ? readContextCost(row.contextCost) : null,
   };
 }
 
 function readContextUsed(value: unknown): number | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw new Error("чат повреждён");
+  return value;
+}
+
+function readContextCost(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Error("чат повреждён");
   return value;
 }
 

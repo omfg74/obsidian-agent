@@ -45,7 +45,7 @@ test("readFetchTurn читает SSE по кускам и шлёт дельты"
   });
   assert.equal(turn.content, "Привет, мир");
   assert.equal(turn.finishReason, "stop");
-  assert.deepEqual(turn.usage, { prompt: 1, completion: 2 });
+  assert.deepEqual(turn.usage, { prompt: 1, completion: 2, cost: null });
   assert.deepEqual(deltas, ["Привет", ", мир"]);
   assert.equal(activity, pieces.length, "onActivity зовётся на каждом чанке (сброс таймера простоя)");
 });
@@ -64,7 +64,7 @@ test("readFetchTurn читает application/json целиком, дельт н�
   const turn = await readFetchTurn(res, { onDelta: (text) => deltas.push(text) });
   assert.equal(turn.content, "ок");
   assert.equal(turn.finishReason, "stop");
-  assert.deepEqual(turn.usage, { prompt: 2, completion: 1 });
+  assert.deepEqual(turn.usage, { prompt: 2, completion: 1, cost: null });
   assert.deepEqual(deltas, []);
 });
 

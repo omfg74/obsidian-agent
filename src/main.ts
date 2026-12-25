@@ -2,7 +2,7 @@ import { Component, FuzzySuggestModal, ItemView, MarkdownRenderer, MarkdownView,
 import { assertAttachRoom, filePickerAccept, messageContent, pasteFiles, pickFiles, prepareFile, userLine, type Attachment } from "./attach.ts";
 import { DOCUMENT_EXTENSIONS } from "./documents.ts";
 import { assertModeTool, readTurnText, runAgent, systemPrompt, visibleTools, watchStop, type AssistantTurn, type ChatMessage } from "./agent.ts";
-import { CONTEXT_USED_VERSION, contextLabel, newSession, nextContextUsed, sessionForSave, sessionTitle, sessionsFromSaved, type ChatLine, type Session } from "./chats.ts";
+import { CONTEXT_USED_VERSION, contextLabel, costLabel, newSession, nextContextUsed, sessionForSave, sessionTitle, sessionsFromSaved, type ChatLine, type Session } from "./chats.ts";
 import { COMPACT_KEEP_TURNS, compactHistoryWithModel, needsCompaction, splitForSummary } from "./compact.ts";
 import { compactHistory } from "./history.ts";
 import { listedModels, modelMenuLabel, modelNotes, type ListedModel } from "./models.ts";
@@ -244,6 +244,7 @@ export default class AgentPlugin extends Plugin {
       session.summary = result.summary;
       session.history = result.recent;
       session.contextUsed = null;
+      session.contextCost = null;
       this.push({ kind: "tool", text: "контекст сжат: свёрнуто сообщений " + result.removed });
       new Notice("контекст сжат");
     } catch (err) {
@@ -383,6 +384,7 @@ export default class AgentPlugin extends Plugin {
         // Счётчик скрыт до следующего usage: старое значение описывает
         // уже сжатую историю.
         session.contextUsed = null;
+        session.contextCost = null;
         this.push({ kind: "tool", text: "контекст сжат: свёрнуто сообщений " + result.removed });
       } catch (err) {
         if (stopped()) {
@@ -400,6 +402,7 @@ export default class AgentPlugin extends Plugin {
     // Счётчик скрыт до первого usage нового запроса: старый снимок
     // описывает историю без нового сообщения и вложения.
     session.contextUsed = null;
+    session.contextCost = null;
     session.history.push({ role: "user", content: messageContent(prompt, attachments) });
     this.push({ kind: "user", text: userLine(task, attachments.map((item) => item.name)) });
     // Новая отправка снова показывает низ: иначе отмотка вверх, чтобы
@@ -438,6 +441,8 @@ export default class AgentPlugin extends Plugin {
           });
           if (requestId !== this.requestId || this.stop) throw new Error("остановлено");
           if (turn.usage !== null) session.contextUsed = nextContextUsed(turn.usage);
+          // Стоимость — снимок последнего запроса: нет usage — нет и стоимости.
+          session.contextCost = turn.usage?.cost ?? null;
           // Текст-преамбула перед вызовом инструмента в UI отдельной
           // строкой не показывается: черновик сбрасываем.
           if (turn.tool_calls && turn.tool_calls.length > 0) this.clearDraft();
@@ -463,6 +468,7 @@ export default class AgentPlugin extends Plugin {
       // Побочный эффект: автосжатие разоружено до первого успешного
       // usage — известное ограничение (§5, §16.6 SPEC).
       session.contextUsed = null;
+      session.contextCost = null;
     } finally {
       // Выход по maxSteps/stop возможен сразу после результатов инструментов:
       // сворачиваем сохранённую историю, чтобы обещание §4.3/§5 SPEC держалось.
@@ -1671,11 +1677,16 @@ class AgentView extends ItemView {
     }
     const limit = this.contextLimit();
     meter.hidden = false;
-    label.setText(contextLabel(used, limit));
+    // Стоимость показываем только если провайдер её прислал: null — скрыть,
+    // явный 0 — «$0» (SPEC §11.1).
+    const cost = this.plugin.activeSession()?.contextCost ?? null;
+    const costText = cost === null ? "" : " · " + costLabel(cost);
+    const costTip = cost === null ? "" : ", стоимость " + costLabel(cost);
+    label.setText(contextLabel(used, limit) + costText);
     if (limit === null) {
       bar.hidden = true;
       meter.removeClass("is-over");
-      const tip = "контекст " + used + ", окно модели провайдер не прислал";
+      const tip = "контекст " + used + ", окно модели провайдер не прислал" + costTip;
       meter.ariaLabel = tip;
       setTooltip(meter, tip);
       return;
@@ -1684,7 +1695,7 @@ class AgentView extends ItemView {
     const over = used > limit;
     meter.toggleClass("is-over", over);
     fill.style.width = Math.min(100, (used / limit) * 100) + "%";
-    const tip = "контекст " + used + " из " + limit + ", " + Math.round((used / limit) * 100) + "%";
+    const tip = "контекст " + used + " из " + limit + ", " + Math.round((used / limit) * 100) + "%" + costTip;
     meter.ariaLabel = tip;
     setTooltip(meter, tip);
   }

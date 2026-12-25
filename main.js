@@ -924,17 +924,19 @@ function readTurn(body) {
   if (!choice.message || typeof choice.message !== "object") throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
   const message = choice.message;
   const reason = choice.finish_reason;
+  const usage = readUsage(body.usage);
+  const bodyCost = costValue(body.cost);
   return {
     content: (_a = message.content) != null ? _a : null,
     tool_calls: message.tool_calls,
     finishReason: typeof reason === "string" && reason.trim() ? reason : null,
-    usage: readUsage(body.usage)
+    usage: usage === null ? null : { ...usage, cost: bodyCost != null ? bodyCost : usage.cost }
   };
 }
 function readUsage(value) {
   const part = readUsagePart(value);
   if (!part || part.prompt === null || part.completion === null) return null;
-  return { prompt: part.prompt, completion: part.completion };
+  return { prompt: part.prompt, completion: part.completion, cost: part.cost };
 }
 function readUsagePart(value) {
   if (value == null || typeof value !== "object" || Array.isArray(value)) return null;
@@ -946,7 +948,15 @@ function readUsagePart(value) {
   const completion = hasCompletion ? tokenCount(row.completion_tokens) : null;
   if (hasPrompt && prompt === null) return null;
   if (hasCompletion && completion === null) return null;
-  return { prompt, completion };
+  return { prompt, completion, cost: costValue(row.cost) };
+}
+function costValue(value) {
+  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : null;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
 }
 function tokenCount(value) {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return null;
@@ -979,6 +989,7 @@ var TurnReader = class {
     this.sawChoice = false;
     this.promptTokens = null;
     this.completionTokens = null;
+    this.cost = null;
     this.calls = /* @__PURE__ */ new Map();
     this.done = false;
     this.finished = false;
@@ -1013,11 +1024,11 @@ var TurnReader = class {
     }
     if (!this.sawChoice) throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
     const tool_calls = [...this.calls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => ({ id: call.id, type: "function", function: { name: call.name, arguments: call.arguments } }));
-    const usage = this.promptTokens === null || this.completionTokens === null ? null : { prompt: this.promptTokens, completion: this.completionTokens };
+    const usage = this.promptTokens === null || this.completionTokens === null ? null : { prompt: this.promptTokens, completion: this.completionTokens, cost: this.cost };
     return { content: this.content, tool_calls: tool_calls.length > 0 ? tool_calls : void 0, finishReason: this.finishReason, usage };
   }
   consumeLine(rawLine) {
-    var _a, _b, _c, _d;
+    var _a, _b, _c, _d, _e, _f;
     if (this.done) return;
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     if (!line.startsWith("data:")) return;
@@ -1038,6 +1049,8 @@ var TurnReader = class {
     const part = readUsagePart(row.usage);
     if ((part == null ? void 0 : part.prompt) != null) this.promptTokens = Math.max((_a = this.promptTokens) != null ? _a : 0, part.prompt);
     if ((part == null ? void 0 : part.completion) != null) this.completionTokens = Math.max((_b = this.completionTokens) != null ? _b : 0, part.completion);
+    const eventCost = (_d = (_c = costValue(row.cost)) != null ? _c : part == null ? void 0 : part.cost) != null ? _d : null;
+    if (eventCost !== null) this.cost = eventCost;
     if ("error" in row && row.error != null) throw new Error(streamError(row.error));
     if (!("choices" in row)) return;
     if (!Array.isArray(row.choices)) throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
@@ -1050,8 +1063,8 @@ var TurnReader = class {
     const delta = choice.delta;
     if ("content" in delta && delta.content != null) {
       if (typeof delta.content !== "string") throw new Error("\u0432 \u043E\u0442\u0432\u0435\u0442\u0435 \u043D\u0435\u0442 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044F");
-      this.content = ((_c = this.content) != null ? _c : "") + delta.content;
-      if (delta.content) (_d = this.onDelta) == null ? void 0 : _d.call(this, delta.content);
+      this.content = ((_e = this.content) != null ? _e : "") + delta.content;
+      if (delta.content) (_f = this.onDelta) == null ? void 0 : _f.call(this, delta.content);
     }
     if ("tool_calls" in delta && delta.tool_calls != null) appendToolDeltas(this.calls, delta.tool_calls);
   }
@@ -1596,12 +1609,15 @@ function trimHistory(history, maxChars) {
 // src/chats.ts
 var CONTEXT_USED_VERSION = 2;
 function newSession() {
-  return { id: newProviderId(), title: "\u0447\u0430\u0442", lines: [], history: [], summary: "", imagesOmitted: false, contextUsed: null };
+  return { id: newProviderId(), title: "\u0447\u0430\u0442", lines: [], history: [], summary: "", imagesOmitted: false, contextUsed: null, contextCost: null };
 }
 function contextLabel(used, limit) {
   const text = groupDigits(used);
   if (limit === null) return text;
   return text + " / " + groupDigits(limit);
+}
+function costLabel(cost) {
+  return "$" + String(parseFloat(cost.toFixed(6)));
 }
 function nextContextUsed(usage) {
   return usage.prompt + usage.completion;
@@ -1637,7 +1653,8 @@ function sessionForSave(session) {
     ...session,
     history: trimmed.history,
     imagesOmitted: session.imagesOmitted || stored.imagesOmitted,
-    contextUsed: stored.imagesOmitted || trimmed.droppedTurns > 0 ? null : session.contextUsed
+    contextUsed: stored.imagesOmitted || trimmed.droppedTurns > 0 ? null : session.contextUsed,
+    contextCost: stored.imagesOmitted || trimmed.droppedTurns > 0 ? null : session.contextCost
   };
 }
 function sessionsFromSaved(saved) {
@@ -1670,12 +1687,18 @@ function readSession(item, trusted) {
     history: row.history.map(readMessage),
     summary: typeof row.summary === "string" ? row.summary : "",
     imagesOmitted: row.imagesOmitted,
-    contextUsed: trusted ? readContextUsed(row.contextUsed) : null
+    contextUsed: trusted ? readContextUsed(row.contextUsed) : null,
+    contextCost: trusted ? readContextCost(row.contextCost) : null
   };
 }
 function readContextUsed(value) {
   if (value === void 0 || value === null) return null;
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
+  return value;
+}
+function readContextCost(value) {
+  if (value === void 0 || value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) throw new Error("\u0447\u0430\u0442 \u043F\u043E\u0432\u0440\u0435\u0436\u0434\u0451\u043D");
   return value;
 }
 function readLine(item) {
@@ -3062,6 +3085,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
       session.summary = result.summary;
       session.history = result.recent;
       session.contextUsed = null;
+      session.contextCost = null;
       this.push({ kind: "tool", text: "\u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0441\u0436\u0430\u0442: \u0441\u0432\u0451\u0440\u043D\u0443\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439 " + result.removed });
       new import_obsidian.Notice("\u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0441\u0436\u0430\u0442");
     } catch (err) {
@@ -3186,6 +3210,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
         session.summary = result.summary;
         session.history = result.recent;
         session.contextUsed = null;
+        session.contextCost = null;
         this.push({ kind: "tool", text: "\u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0441\u0436\u0430\u0442: \u0441\u0432\u0451\u0440\u043D\u0443\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0439 " + result.removed });
       } catch (err) {
         if (stopped()) {
@@ -3199,6 +3224,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
       }
     }
     session.contextUsed = null;
+    session.contextCost = null;
     session.history.push({ role: "user", content: messageContent(prompt, attachments) });
     this.push({ kind: "user", text: userLine(task, attachments.map((item) => item.name)) });
     (_b = this.view) == null ? void 0 : _b.resumeLogFollow();
@@ -3217,6 +3243,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
         shouldStop: () => this.stop,
         onLine: (line) => this.push({ kind: "tool", text: line }),
         post: async (batch, onDelta) => {
+          var _a2, _b2;
           const next = compactHistory(batch, this.settings.historyKeep).history;
           batch.length = 0;
           for (const item of next) batch.push(item);
@@ -3228,6 +3255,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
           });
           if (requestId !== this.requestId || this.stop) throw new Error("\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E");
           if (turn.usage !== null) session.contextUsed = nextContextUsed(turn.usage);
+          session.contextCost = (_b2 = (_a2 = turn.usage) == null ? void 0 : _a2.cost) != null ? _b2 : null;
           if (turn.tool_calls && turn.tool_calls.length > 0) this.clearDraft();
           this.paintControls();
           return turn;
@@ -3247,6 +3275,7 @@ var AgentPlugin = class extends import_obsidian.Plugin {
       const message = err instanceof Error ? err.message : String(err);
       this.push({ kind: "error", text: message });
       session.contextUsed = null;
+      session.contextCost = null;
     } finally {
       const final = compactHistory(messages.filter((item) => item.role !== "system"), this.settings.historyKeep);
       session.history = final.history;
@@ -4307,7 +4336,7 @@ var AgentView = class extends import_obsidian.ItemView {
     this.chipLabel.setText(name + current);
   }
   syncMeter() {
-    var _a, _b;
+    var _a, _b, _c, _d;
     const meter = this.meterEl;
     const label = this.meterLabel;
     const bar = this.meterBar;
@@ -4320,11 +4349,14 @@ var AgentView = class extends import_obsidian.ItemView {
     }
     const limit = this.contextLimit();
     meter.hidden = false;
-    label.setText(contextLabel(used, limit));
+    const cost = (_d = (_c = this.plugin.activeSession()) == null ? void 0 : _c.contextCost) != null ? _d : null;
+    const costText = cost === null ? "" : " \xB7 " + costLabel(cost);
+    const costTip = cost === null ? "" : ", \u0441\u0442\u043E\u0438\u043C\u043E\u0441\u0442\u044C " + costLabel(cost);
+    label.setText(contextLabel(used, limit) + costText);
     if (limit === null) {
       bar.hidden = true;
       meter.removeClass("is-over");
-      const tip2 = "\u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 " + used + ", \u043E\u043A\u043D\u043E \u043C\u043E\u0434\u0435\u043B\u0438 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440 \u043D\u0435 \u043F\u0440\u0438\u0441\u043B\u0430\u043B";
+      const tip2 = "\u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 " + used + ", \u043E\u043A\u043D\u043E \u043C\u043E\u0434\u0435\u043B\u0438 \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440 \u043D\u0435 \u043F\u0440\u0438\u0441\u043B\u0430\u043B" + costTip;
       meter.ariaLabel = tip2;
       (0, import_obsidian.setTooltip)(meter, tip2);
       return;
@@ -4333,7 +4365,7 @@ var AgentView = class extends import_obsidian.ItemView {
     const over = used > limit;
     meter.toggleClass("is-over", over);
     fill.style.width = Math.min(100, used / limit * 100) + "%";
-    const tip = "\u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 " + used + " \u0438\u0437 " + limit + ", " + Math.round(used / limit * 100) + "%";
+    const tip = "\u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 " + used + " \u0438\u0437 " + limit + ", " + Math.round(used / limit * 100) + "%" + costTip;
     meter.ariaLabel = tip;
     (0, import_obsidian.setTooltip)(meter, tip);
   }

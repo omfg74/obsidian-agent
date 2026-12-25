@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatMessage } from "./agent.ts";
-import { CONTEXT_USED_VERSION, contextLabel, newSession, nextContextUsed, sessionForSave, sessionTitle, sessionsFromSaved, stripImages, type Session } from "./chats.ts";
+import { CONTEXT_USED_VERSION, contextLabel, costLabel, newSession, nextContextUsed, sessionForSave, sessionTitle, sessionsFromSaved, stripImages, type Session } from "./chats.ts";
 
 test("новый чат начинается с пустого конспекта", () => {
   assert.equal(newSession().summary, "");
@@ -149,4 +149,74 @@ test("подпись счётчика группирует тысячи и не 
   assert.equal(contextLabel(8300, 128000), "8 300 / 128 000");
   assert.equal(contextLabel(8300, null), "8 300");
   assert.equal(contextLabel(12, null), "12");
+});
+
+test("подпись стоимости: явный ноль — $0, иначе до 6 знаков", () => {
+  assert.equal(costLabel(0), "$0");
+  assert.equal(costLabel(0.0012), "$0.0012");
+  assert.equal(costLabel(0.0012345678), "$0.001235");
+  assert.equal(costLabel(0.5), "$0.5");
+  assert.equal(costLabel(12), "$12");
+});
+
+test("стоимость сохраняется и читается вместе со счётчиком", () => {
+  const saved = sessionsFromSaved({
+    contextUsedVersion: CONTEXT_USED_VERSION,
+    sessions: [{ id: "a", title: "лекция", lines: [], history: [], imagesOmitted: false, contextUsed: 1200, contextCost: 0.0012 }],
+  });
+  assert.equal(saved?.sessions[0].contextCost, 0.0012);
+  // Явный ноль — не null: провайдер прислал 0.
+  const zero = sessionsFromSaved({
+    contextUsedVersion: CONTEXT_USED_VERSION,
+    sessions: [{ id: "a", title: "лекция", lines: [], history: [], imagesOmitted: false, contextCost: 0 }],
+  });
+  assert.equal(zero?.sessions[0].contextCost, 0);
+  // Битое значение с меткой — ошибка, а не молчаливая подмена.
+  assert.throws(() => sessionsFromSaved({
+    contextUsedVersion: CONTEXT_USED_VERSION,
+    sessions: [{ id: "a", title: "лекция", lines: [], history: [], imagesOmitted: false, contextCost: "много" }],
+  }), /чат повреждён/);
+});
+
+test("без метки версии стоимость читается как null", () => {
+  const saved = sessionsFromSaved({
+    sessions: [{ id: "a", title: "лекция", lines: [], history: [], imagesOmitted: false, contextCost: 0.0012 }],
+  });
+  assert.equal(saved?.sessions[0].contextCost, null);
+  // Битое значение без метки тоже не ошибка: доверять ему нельзя в любом случае.
+  const broken = sessionsFromSaved({
+    sessions: [{ id: "a", title: "лекция", lines: [], history: [], imagesOmitted: false, contextCost: "мусор" }],
+  });
+  assert.equal(broken?.sessions[0].contextCost, null);
+});
+
+test("стоимость обнуляется в копии без картинок и с отброшенными ходами", () => {
+  const base: Session = { ...newSession(), contextUsed: 5000, contextCost: 0.0012 };
+  const withImage: Session = {
+    ...base,
+    history: [{
+      role: "user",
+      content: [
+        { type: "text", text: "кадр" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,aaaa" } },
+      ],
+    }],
+  };
+  const storedImage = sessionForSave(withImage);
+  assert.equal(storedImage.contextCost, null);
+  // История в памяти не меняется.
+  assert.equal(withImage.contextCost, 0.0012);
+  const chunk = "x".repeat(800_000);
+  const long: Session = {
+    ...base,
+    history: [
+      { role: "user", content: chunk + "1" },
+      { role: "user", content: chunk + "2" },
+      { role: "user", content: chunk + "3" },
+    ],
+  };
+  assert.equal(sessionForSave(long).contextCost, null);
+  // Ничего не убрано: стоимость описывает сохранённую историю и сохраняется.
+  const plain: Session = { ...base, history: [{ role: "user", content: "привет" }] };
+  assert.equal(sessionForSave(plain).contextCost, 0.0012);
 });

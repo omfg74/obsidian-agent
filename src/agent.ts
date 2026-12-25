@@ -24,7 +24,7 @@ export type ToolOutput = { text: string; image?: ToolImage };
 
 export type ToolHandler = (name: string, args: Record<string, unknown>) => Promise<ToolOutput>;
 
-export type TokenUsage = { prompt: number; completion: number };
+export type TokenUsage = { prompt: number; completion: number; cost: number | null };
 
 export type AssistantTurn = { content: string | null; tool_calls?: ToolCall[]; finishReason: string | null; usage: TokenUsage | null };
 
@@ -324,21 +324,24 @@ export function readTurn(body: unknown): AssistantTurn {
   if (!choice.message || typeof choice.message !== "object") throw new Error("в ответе нет сообщения");
   const message = choice.message as { content?: string | null; tool_calls?: ToolCall[] };
   const reason = choice.finish_reason;
+  // Стоимость может прийти и в теле ответа, и внутри usage: теле приоритетно.
+  const usage = readUsage((body as { usage?: unknown }).usage);
+  const bodyCost = costValue((body as { cost?: unknown }).cost);
   return {
     content: message.content ?? null,
     tool_calls: message.tool_calls,
     finishReason: typeof reason === "string" && reason.trim() ? reason : null,
-    usage: readUsage((body as { usage?: unknown }).usage),
+    usage: usage === null ? null : { ...usage, cost: bodyCost ?? usage.cost },
   };
 }
 
 function readUsage(value: unknown): TokenUsage | null {
   const part = readUsagePart(value);
   if (!part || part.prompt === null || part.completion === null) return null;
-  return { prompt: part.prompt, completion: part.completion };
+  return { prompt: part.prompt, completion: part.completion, cost: part.cost };
 }
 
-function readUsagePart(value: unknown): { prompt: number | null; completion: number | null } | null {
+function readUsagePart(value: unknown): { prompt: number | null; completion: number | null; cost: number | null } | null {
   if (value == null || typeof value !== "object" || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
   const hasPrompt = "prompt_tokens" in row;
@@ -348,7 +351,17 @@ function readUsagePart(value: unknown): { prompt: number | null; completion: num
   const completion = hasCompletion ? tokenCount(row.completion_tokens) : null;
   if (hasPrompt && prompt === null) return null;
   if (hasCompletion && completion === null) return null;
-  return { prompt, completion };
+  return { prompt, completion, cost: costValue(row.cost) };
+}
+
+/** Стоимость из ответа провайдера: число >= 0 или числовая строка; иначе null. */
+function costValue(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : null;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
 }
 
 function tokenCount(value: unknown): number | null {
@@ -389,6 +402,7 @@ export class TurnReader {
   private sawChoice = false;
   private promptTokens: number | null = null;
   private completionTokens: number | null = null;
+  private cost: number | null = null;
   private calls = new Map<number, { id: string; name: string; arguments: string }>();
   private done = false;
   private finished = false;
@@ -431,7 +445,7 @@ export class TurnReader {
     const tool_calls = [...this.calls.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([, call]) => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: call.arguments } }));
-    const usage = this.promptTokens === null || this.completionTokens === null ? null : { prompt: this.promptTokens, completion: this.completionTokens };
+    const usage = this.promptTokens === null || this.completionTokens === null ? null : { prompt: this.promptTokens, completion: this.completionTokens, cost: this.cost };
     return { content: this.content, tool_calls: tool_calls.length > 0 ? tool_calls : undefined, finishReason: this.finishReason, usage };
   }
 
@@ -452,10 +466,14 @@ export class TurnReader {
       throw new Error("в ответе нет сообщения");
     }
     if (!event || typeof event !== "object") throw new Error("в ответе нет сообщения");
-    const row = event as { error?: unknown; choices?: unknown; usage?: unknown };
+    const row = event as { error?: unknown; choices?: unknown; usage?: unknown; cost?: unknown };
     const part = readUsagePart(row.usage);
     if (part?.prompt != null) this.promptTokens = Math.max(this.promptTokens ?? 0, part.prompt);
     if (part?.completion != null) this.completionTokens = Math.max(this.completionTokens ?? 0, part.completion);
+    // Стоимость: поле события приоритетно над usage; битое значение
+    // потока не ломает — просто не запоминаем.
+    const eventCost = costValue(row.cost) ?? part?.cost ?? null;
+    if (eventCost !== null) this.cost = eventCost;
     if ("error" in row && row.error != null) throw new Error(streamError(row.error));
     if (!("choices" in row)) return;
     if (!Array.isArray(row.choices)) throw new Error("в ответе нет сообщения");
