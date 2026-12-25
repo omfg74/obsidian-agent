@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { followAnimStartLast, followAnimYields, followShouldResume, followStepTop, isOwnScroll, nearLogBottom, scrollDecision, type FollowState, type ScrollEvent } from "./scroll-follow.ts";
+import { followAnimStartLast, followAnimYields, followShouldResume, followStepTop, isOwnScroll, nearLogBottom, scrollDecision, shouldFollowLog, type FollowState, type ScrollEvent } from "./scroll-follow.ts";
 
 const SLACK = 80;
 
@@ -286,6 +286,25 @@ describe("followShouldResume", () => {
 
   it("после отмотки пользователя следование не возобновляется", () => {
     assert.equal(followShouldResume(false, 2340, false), false);
+  });
+});
+
+describe("shouldFollowLog", () => {
+  it("у низа и цикл не идёт — следовать", () => {
+    assert.equal(shouldFollowLog(true, false), true);
+  });
+
+  it("не у низа, но цикл уже тянет лог — следовать", () => {
+    // Mid-glide: зазор может быть больше 80 px, пока цикл догоняет низ.
+    assert.equal(shouldFollowLog(false, true), true);
+  });
+
+  it("не у низа и цикл не идёт — не следовать", () => {
+    assert.equal(shouldFollowLog(false, false), false);
+  });
+
+  it("у низа и цикл идёт — следовать", () => {
+    assert.equal(shouldFollowLog(true, true), true);
   });
 });
 

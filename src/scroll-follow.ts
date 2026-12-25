@@ -154,3 +154,14 @@ export function nearLogBottom(
 ): boolean {
   return scrollHeight - scrollTop - clientHeight < slackPx;
 }
+
+/**
+ * Следовать за выводом: лог у низа по геометрии до обновления DOM, либо
+ * цикл уже тянет позицию. Mid-glide зазор часто больше запаса 80 px —
+ * один снимок геометрии тогда ошибочно решил бы «пользователь не внизу».
+ * Липкий `tailFollow` сюда не входит: после клампа у низа решение снова
+ * геометрическое.
+ */
+export function shouldFollowLog(nearBottom: boolean, animRunning: boolean): boolean {
+  return nearBottom || animRunning;
+}

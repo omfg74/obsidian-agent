@@ -2370,11 +2370,17 @@ function followStepTop(top, max, factor = 0.3) {
 function followAnimYields(top, lastSet, tolerancePx = 1) {
   return lastSet >= 0 && Math.abs(top - lastSet) > tolerancePx;
 }
+function followAnimStartLast(scrollTop) {
+  return scrollTop;
+}
 function followShouldResume(tailFollow, gap, animRunning) {
   return tailFollow && !animRunning && gap > 0.5;
 }
 function nearLogBottom(scrollHeight, scrollTop, clientHeight, slackPx) {
   return scrollHeight - scrollTop - clientHeight < slackPx;
+}
+function shouldFollowLog(nearBottom, animRunning) {
+  return nearBottom || animRunning;
 }
 
 // src/replace.ts
@@ -3722,8 +3728,7 @@ var AgentView = class extends import_obsidian.ItemView {
      * Только колесо: `touchmove` приходит на любой жест (свайп, выделение
      * текста, пинч), направление жеста из него не надёжно — ложное
      * срабатывание выключило бы следование навсегда; тач-отмотку ловят
-     * scroll-событие, проверку позиции в `scrollToLogBottom` и
-     * `followAnimYields`. Zoom (`ctrl+wheel`) и колесо вверх на логе без
+     * scroll-событие и `followAnimYields`. Zoom (`ctrl+wheel`) и колесо вверх на логе без
      * вертикального переполнения / вверху — не отмотка: двигать нечего,
      * scroll-события не будет, а флаг выключился бы навсегда.
      */
@@ -3966,13 +3971,25 @@ var AgentView = class extends import_obsidian.ItemView {
     return nearLogBottom(log.scrollHeight, log.scrollTop, log.clientHeight, LOG_BOTTOM_SLACK_PX);
   }
   /**
-   * Программно прижимает лог к низу. Как в релизах до плавного следования:
-   * мгновенный snap, без rAF-цикла. Флаг `tailFollow` после клампа и гонок
-   * scroll-событий часто оставался false, и черновик уезжал ниже видимой
-   * области.
+   * Программно прижимает лог к низу плавным rAF-циклом. Мгновенный
+   * `scrollTop = scrollHeight` на каждый чанк телепортирует текст на
+   * строку. Если цикл уже идёт и позиция совпадает с его базой — не
+   * перезапускаем: цель `scrollHeight` динамическая. Если цикл числится
+   * запущенным, но позиция уже чужая, останавливаем и стартуем заново.
+   * Ранний выход по `scrollTop < lastScrollTop` не возвращаем: отмотку
+   * ловят `onLogUserIntent`, scroll-событие и `followAnimYields`.
    */
   scrollToLogBottom() {
-    this.snapLogBottom();
+    const log = this.logEl;
+    if (!log) return;
+    this.follow = { ...this.follow, tailFollow: true };
+    if (this.followAnim) {
+      if (!followAnimYields(log.scrollTop, this.followAnimLast)) return;
+      this.stopFollowAnim();
+    }
+    this.followAnim = true;
+    this.followAnimLast = followAnimStartLast(log.scrollTop);
+    this.followAnimRaf = requestAnimationFrame(this.followAnimStep);
   }
   /**
    * Новый ход пользователя: снова включить следование и сразу показать низ.
@@ -4103,7 +4120,7 @@ var AgentView = class extends import_obsidian.ItemView {
       if (spin !== log.lastElementChild) log.appendChild(spin);
       return;
     }
-    const follow = this.logNearBottom();
+    const follow = shouldFollowLog(this.logNearBottom(), this.followAnim);
     log.createDiv({ cls: "agent-spin", attr: { "aria-label": "\u0430\u0433\u0435\u043D\u0442 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442" } });
     if (follow) this.scrollToLogBottom();
   }
@@ -4125,7 +4142,7 @@ var AgentView = class extends import_obsidian.ItemView {
       return;
     }
     const anchor = ((_a = this.draftHost) == null ? void 0 : _a.isConnected) ? this.draftHost : log.querySelector(":scope > .agent-spin");
-    const follow = this.logNearBottom();
+    const follow = shouldFollowLog(this.logNearBottom(), this.followAnim);
     const paintId = this.logPaint;
     const { entry, rendered } = this.createLineEntry(log, line, paintId);
     if (anchor && entry !== anchor) log.insertBefore(entry, anchor);
@@ -4135,7 +4152,7 @@ var AgentView = class extends import_obsidian.ItemView {
       void rendered.then(() => {
         if (paintId !== this.logPaint || !this.logEl) return;
         if (!follow) return;
-        if (!this.follow.tailFollow && !this.logNearBottom()) return;
+        if (!this.follow.tailFollow && !shouldFollowLog(this.logNearBottom(), this.followAnim)) return;
         this.scrollToLogBottom();
       });
     }
@@ -4159,7 +4176,7 @@ var AgentView = class extends import_obsidian.ItemView {
       if (host) this.withClampGuard(() => host.remove());
       return;
     }
-    const follow = this.logNearBottom();
+    const follow = shouldFollowLog(this.logNearBottom(), this.followAnim);
     if (!((_a = this.draftHost) == null ? void 0 : _a.isConnected) || !((_b = this.draftLine) == null ? void 0 : _b.isConnected)) {
       const spin = log.querySelector(":scope > .agent-spin");
       const host = log.createDiv({ cls: "agent-entry" });
