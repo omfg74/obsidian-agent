@@ -1,9 +1,10 @@
 {
   "name": "obsidian-agent",
-  "version": "0.1.65",
+  "version": "0.1.66",
   "private": true,
   "scripts": {
     "build": "node esbuild.config.mjs",
+    "check": "tsc --noEmit",
     "test": "node --experimental-strip-types --test src/*.test.ts"
   },
   "devDependencies": {
