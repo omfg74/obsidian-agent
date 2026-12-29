@@ -2018,6 +2018,8 @@ function modalityReadsImages(modality) {
 }
 
 // src/http.ts
+var HttpTimeoutError = class extends Error {
+};
 function capacitorOptions(init, timeoutMs) {
   const options = {
     url: init.url,
@@ -2051,7 +2053,7 @@ function httpRoute(scope = globalThis) {
 function withDeadline(pending, timeoutMs, label) {
   let timer;
   const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(label)), timeoutMs);
+    timer = setTimeout(() => reject(new HttpTimeoutError(label)), timeoutMs);
   });
   pending.catch(() => void 0);
   return Promise.race([pending, deadline]).finally(() => {
@@ -2173,9 +2175,10 @@ async function readFetchTurn(res, options) {
 
 // src/request.ts
 var ModelHttpError = class extends Error {
-  constructor(message, status) {
+  constructor(message, status, retryAfterMs2 = null) {
     super(message);
     this.status = status;
+    this.retryAfterMs = retryAfterMs2;
   }
 };
 function chatRequestBody(provider, model, messages, tools, options) {
@@ -2196,6 +2199,39 @@ function requestSteps() {
     { stream: false }
   ];
 }
+var RETRY_LIMIT = 2;
+var RETRY_WAIT_MAX_MS = 6e4;
+var BACKOFF_BASE_MS = 1e3;
+var RETRY_STATUSES = /* @__PURE__ */ new Set([429, 502, 503, 504]);
+function retryAfterMs(value, now) {
+  var _a;
+  const text = (_a = value == null ? void 0 : value.trim()) != null ? _a : "";
+  if (!text) return null;
+  if (/^\d+$/.test(text)) return clampRetryWait(Number(text) * 1e3);
+  const date = Date.parse(text);
+  if (Number.isNaN(date)) return null;
+  return clampRetryWait(date - now);
+}
+function clampRetryWait(ms) {
+  return Math.min(Math.max(Math.round(ms), 0), RETRY_WAIT_MAX_MS);
+}
+function backoffMs(retriesUsed) {
+  const base = Math.min(BACKOFF_BASE_MS * 2 ** retriesUsed, RETRY_WAIT_MAX_MS);
+  return Math.round(base * (0.5 + Math.random()));
+}
+function retryWaitMs(err, retriesUsed) {
+  var _a;
+  if (err instanceof FetchNetworkError) return backoffMs(retriesUsed);
+  if (err instanceof ModelHttpError && RETRY_STATUSES.has(err.status)) return (_a = err.retryAfterMs) != null ? _a : backoffMs(retriesUsed);
+  return null;
+}
+function exhaustedError(err, retriesUsed) {
+  var _a;
+  if (!(err instanceof ModelHttpError) || err.status !== 429) return err;
+  const waitMs = (_a = err.retryAfterMs) != null ? _a : Math.min(BACKOFF_BASE_MS * 2 ** retriesUsed, RETRY_WAIT_MAX_MS);
+  const seconds = Math.max(1, Math.ceil(waitMs / 1e3));
+  return new ModelHttpError(err.message + ", \u043F\u043E\u0432\u0442\u043E\u0440\u0438 \u0447\u0435\u0440\u0435\u0437 " + seconds + " \u0441", err.status, err.retryAfterMs);
+}
 async function sendModelRequest(ctx) {
   var _a;
   let lastHttpError = null;
@@ -2215,6 +2251,27 @@ async function sendModelRequest(ctx) {
   throw lastHttpError != null ? lastHttpError : new Error("\u0437\u0430\u043F\u0440\u043E\u0441 \u043A \u043C\u043E\u0434\u0435\u043B\u0438 \u043D\u0435 \u0432\u044B\u043F\u043E\u043B\u043D\u0435\u043D");
 }
 async function sendStep(ctx, step, state) {
+  var _a;
+  let retriesUsed = 0;
+  for (; ; ) {
+    try {
+      return await transportStep(ctx, step, state);
+    } catch (err) {
+      const waitMs = retryWaitMs(err, retriesUsed);
+      if (waitMs === null) throw err;
+      if ((_a = ctx.isStopped) == null ? void 0 : _a.call(ctx)) throw new Error("\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E");
+      if (retriesUsed >= RETRY_LIMIT) throw exhaustedError(err, retriesUsed);
+      await waitBeforeRetry(ctx, waitMs);
+      retriesUsed += 1;
+    }
+  }
+}
+async function waitBeforeRetry(ctx, ms) {
+  var _a;
+  const sleep = (_a = ctx.sleep) != null ? _a : ((delay) => new Promise((resolve) => setTimeout(resolve, delay)));
+  await watchStop(sleep(ms), ctx.isStopped);
+}
+async function transportStep(ctx, step, state) {
   const fetchImpl = ctx.fetchImpl;
   if (typeof fetchImpl === "function" && !state.fetchDisabled) {
     try {
@@ -2232,12 +2289,18 @@ async function sendStep(ctx, step, state) {
 }
 async function postFallbackStep(ctx, step) {
   const { provider, model, messages, tools } = ctx;
-  const res = await ctx.callApi({
-    url: chatCompletionsUrl(provider),
-    method: "POST",
-    headers: requestHeaders(provider, true),
-    body: JSON.stringify(chatRequestBody(provider, model, messages, tools, step))
-  });
+  let res;
+  try {
+    res = await ctx.callApi({
+      url: chatCompletionsUrl(provider),
+      method: "POST",
+      headers: requestHeaders(provider, true),
+      body: JSON.stringify(chatRequestBody(provider, model, messages, tools, step))
+    });
+  } catch (err) {
+    if (err instanceof HttpTimeoutError) throw err;
+    throw new FetchNetworkError(err instanceof Error ? err.message : String(err));
+  }
   if (res.status < 200 || res.status >= 300) {
     const body = res.text.slice(0, 500);
     throw new ModelHttpError("\u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""), res.status);
@@ -2245,6 +2308,7 @@ async function postFallbackStep(ctx, step) {
   return readTurnText(res.text);
 }
 async function postFetchStep(ctx, fetchImpl, step) {
+  var _a, _b;
   const { provider, model, messages, tools, onDelta } = ctx;
   const controller = new AbortController();
   ctx.onController(controller);
@@ -2279,6 +2343,7 @@ async function postFetchStep(ctx, fetchImpl, step) {
     }
     resetTimer();
     if (res.status < 200 || res.status >= 300) {
+      const retryAfter = retryAfterMs(res.headers.get("retry-after"), (_b = (_a = ctx.now) == null ? void 0 : _a.call(ctx)) != null ? _b : Date.now());
       let text = "";
       try {
         text = await res.text();
@@ -2286,7 +2351,7 @@ async function postFetchStep(ctx, fetchImpl, step) {
         if (controller.signal.aborted || isAbortError(err)) throw err;
       }
       const body = text.slice(0, 500);
-      throw new ModelHttpError("\u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""), res.status);
+      throw new ModelHttpError("\u043C\u043E\u0434\u0435\u043B\u044C \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 " + res.status + (body ? ": " + body : ""), res.status, retryAfter);
     }
     return await readFetchTurn(res, {
       onDelta: liveDelta,

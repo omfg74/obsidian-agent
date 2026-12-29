@@ -1,3 +1,9 @@
+/**
+ * Истёк дедлайн ожидания ответа (`withDeadline`). Это не сетевой сбой:
+ * транспорт-ретраи такие ошибки не повторяют.
+ */
+export class HttpTimeoutError extends Error {}
+
 export interface HttpInit {
   url: string;
   method: string;
@@ -71,7 +77,7 @@ export function httpRoute(scope: object = globalThis): HttpRoute {
 export function withDeadline<T>(pending: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(label)), timeoutMs);
+    timer = setTimeout(() => reject(new HttpTimeoutError(label)), timeoutMs);
   });
   pending.catch(() => undefined);
   return Promise.race([pending, deadline]).finally(() => {

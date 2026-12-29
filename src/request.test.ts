@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { HttpInit } from "./http.ts";
+import { HttpTimeoutError, type HttpInit } from "./http.ts";
 import { chatRequestBody, ModelHttpError, requestSteps, sendModelRequest, type ModelRequestContext } from "./request.ts";
 import type { Provider } from "./settings.ts";
 
@@ -67,9 +67,20 @@ function abortableFetch(handler: (init?: RequestInit) => Response | Promise<Resp
 
 function setup(
   fetchImpl: typeof fetch | undefined,
-  opts: { timeout?: number; streamFetchDisabled?: boolean; onDelta?: (text: string) => void } = {},
+  opts: {
+    timeout?: number;
+    streamFetchDisabled?: boolean;
+    onDelta?: (text: string) => void;
+    /** Поведение ожидания повтора сверх записи: например, навечно висящий sleep. */
+    sleep?: (ms: number) => Promise<void>;
+    /** Часы для `Retry-After` в формате HTTP-date. */
+    now?: () => number;
+  } = {},
 ) {
   const apiCalls: HttpInit[] = [];
+  // Ожидание повтора по умолчанию инъективное: тесты не ждут реально,
+  // но видят, сколько просил backoff/Retry-After.
+  const sleeps: number[] = [];
   const state = {
     fetchDisabled: false,
     controllers: [] as AbortController[],
@@ -91,6 +102,11 @@ function setup(
     disableStreamFetch: () => {
       state.fetchDisabled = true;
     },
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      if (opts.sleep) await opts.sleep(ms);
+    },
+    now: opts.now ?? Date.now,
     onController: (controller) => {
       state.controllers.push(controller);
       state.active = controller;
@@ -99,7 +115,7 @@ function setup(
       if (state.active === controller) state.active = null;
     },
   };
-  return { ctx, state, apiCalls };
+  return { ctx, state, apiCalls, sleeps };
 }
 
 test("сетевой сбой fetch — один fallback через callApi, fetch отключается", async () => {
@@ -127,21 +143,16 @@ test("HTTP-ошибка — ModelHttpError, без fallback и без отклю
   assert.equal(state.fetchDisabled, false);
 });
 
-test("429 и 403 — один вызов, каскад их не повторяет", async () => {
-  for (const status of [403, 429]) {
-    let calls = 0;
-    const fetch = abortableFetch(() => {
-      calls += 1;
-      return new Response("wait", { status });
-    });
-    const { ctx, apiCalls } = setup(fetch.impl);
-    await assert.rejects(
-      () => sendModelRequest(ctx),
-      (err: unknown) => err instanceof ModelHttpError && err.status === status,
-    );
-    assert.equal(calls, 1);
-    assert.equal(apiCalls.length, 0);
-  }
+test("403 — один вызов, ни каскад, ни ретраи его не повторяют", async () => {
+  const fetch = abortableFetch(() => new Response("no", { status: 403 }));
+  const { ctx, apiCalls, sleeps } = setup(fetch.impl);
+  await assert.rejects(
+    () => sendModelRequest(ctx),
+    (err: unknown) => err instanceof ModelHttpError && err.status === 403,
+  );
+  assert.equal(fetch.calls.length, 1);
+  assert.equal(apiCalls.length, 0);
+  assert.equal(sleeps.length, 0);
 });
 
 test("сетевой сбой на шаге 1 отключает fetch для всех шагов каскада", async () => {
@@ -231,19 +242,24 @@ test("чтение тела HTTP-ошибки: стоп не проглатыв�
   assert.equal(apiCalls.length, 0);
 });
 
-test("сбой чтения тела HTTP-ошибки (не отмена) — статус без тела", async () => {
-  const broken = new ReadableStream<Uint8Array>({
-    pull() {
-      throw new TypeError("socket hang up");
-    },
-  });
-  const fetch = abortableFetch(() => new Response(broken, { status: 502 }));
-  const { ctx, apiCalls } = setup(fetch.impl);
+test("сбой чтения тела HTTP-ошибки (не отмена) — статус без тела, 502 повторяется", async () => {
+  // Свежий сломанный поток на каждую попытку: ответ-стрим одноразовый.
+  const broken = () =>
+    new ReadableStream<Uint8Array>({
+      pull() {
+        throw new TypeError("socket hang up");
+      },
+    });
+  const fetch = abortableFetch(() => new Response(broken(), { status: 502 }));
+  const { ctx, apiCalls, sleeps } = setup(fetch.impl);
   await assert.rejects(
     () => sendModelRequest(ctx),
     (err: unknown) => err instanceof ModelHttpError && err.message === "модель ответила 502",
   );
   assert.equal(apiCalls.length, 0);
+  // 502 транзиентный: три попытки на шаг, статус без тела сохраняется.
+  assert.equal(fetch.calls.length, 3);
+  assert.equal(sleeps.length, 2);
 });
 
 test("стоп во время потока: «остановлено», поздние дельты отбрасываются", async () => {
@@ -507,4 +523,214 @@ test("каскад: параметры генерации уходят в тел
     assert.equal(body.max_tokens, 4096);
     assert.equal(body.reasoning_effort, "low");
   }
+});
+
+// --- повторы транзиентных сбоев (релиз 0.1.67) ---
+
+test("429 с Retry-After: ожидание равно заголовку, затем успех", async () => {
+  let calls = 0;
+  const fetch = abortableFetch(() => {
+    calls += 1;
+    if (calls === 1) return new Response("wait", { status: 429, headers: { "retry-after": "3" } });
+    return sseResponse(SSE_OK);
+  });
+  const { ctx, sleeps } = setup(fetch.impl);
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "раз");
+  assert.deepEqual(sleeps, [3000]);
+  assert.equal(fetch.calls.length, 2);
+  assert.equal(String(fetch.calls[1].body), String(fetch.calls[0].body), "тело повтора идентичное");
+});
+
+test("429 с Retry-After как HTTP-date: ожидание от now до даты", async () => {
+  const now = Date.UTC(2026, 11, 29, 12, 0, 0);
+  const retryAt = new Date(now + 15_000).toUTCString();
+  let calls = 0;
+  const fetch = abortableFetch(() => {
+    calls += 1;
+    if (calls === 1) return new Response("wait", { status: 429, headers: { "retry-after": retryAt } });
+    return sseResponse(SSE_OK);
+  });
+  const { ctx, sleeps } = setup(fetch.impl, { now: () => now });
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "раз");
+  assert.deepEqual(sleeps, [15000]);
+});
+
+test("Retry-After выше потолка ждётся как 60 с", async () => {
+  let calls = 0;
+  const fetch = abortableFetch(() => {
+    calls += 1;
+    if (calls === 1) return new Response("wait", { status: 429, headers: { "retry-after": "120" } });
+    return sseResponse(SSE_OK);
+  });
+  const { ctx, sleeps } = setup(fetch.impl);
+  await sendModelRequest(ctx);
+  assert.deepEqual(sleeps, [60000]);
+});
+
+test("429 без Retry-After: экспоненциальный backoff 1 с → 2 с с джиттером", async () => {
+  let calls = 0;
+  const fetch = abortableFetch(() => {
+    calls += 1;
+    if (calls <= 2) return new Response("wait", { status: 429 });
+    return sseResponse(SSE_OK);
+  });
+  const { ctx, sleeps } = setup(fetch.impl);
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "раз");
+  assert.equal(sleeps.length, 2);
+  const [first, second] = sleeps;
+  assert.ok(first !== undefined && first >= 500 && first <= 1500, "первое ожидание — 1 с ±50%, а вышло " + first);
+  assert.ok(second !== undefined && second >= 1000 && second <= 3000, "второе ожидание — 2 с ±50%, а вышло " + second);
+});
+
+test("битый Retry-After — как без заголовка: обычный backoff", async () => {
+  let calls = 0;
+  const fetch = abortableFetch(() => {
+    calls += 1;
+    if (calls === 1) return new Response("wait", { status: 429, headers: { "retry-after": "soon" } });
+    return sseResponse(SSE_OK);
+  });
+  const { ctx, sleeps } = setup(fetch.impl);
+  await sendModelRequest(ctx);
+  assert.equal(sleeps.length, 1);
+  const first = sleeps[0];
+  assert.ok(first !== undefined && first >= 500 && first <= 1500, "backoff вместо битого заголовка, а вышло " + first);
+});
+
+test("429 на всех попытках: ошибка последнего ответа с подсказкой, когда повторить", async () => {
+  for (const item of [
+    { header: undefined, hint: "4" }, // без заголовка — следующий интервал backoff: 1 с → 2 с → 4 с
+    { header: "5", hint: "5" }, // заголовок важнее backoff
+  ]) {
+    const fetch = abortableFetch(
+      () => new Response("wait", { status: 429, headers: item.header === undefined ? undefined : { "retry-after": item.header } }),
+    );
+    const { ctx, sleeps } = setup(fetch.impl);
+    await assert.rejects(
+      () => sendModelRequest(ctx),
+      (err: unknown) =>
+        err instanceof ModelHttpError &&
+        err.status === 429 &&
+        err.message === "модель ответила 429: wait, повтори через " + item.hint + " с",
+    );
+    assert.equal(fetch.calls.length, 3);
+    assert.equal(sleeps.length, 2);
+  }
+});
+
+test("503 — успех со второй попытки, тело идентичное", async () => {
+  let calls = 0;
+  const fetch = abortableFetch(() => {
+    calls += 1;
+    if (calls === 1) return new Response("bad gateway", { status: 503 });
+    return sseResponse(SSE_OK);
+  });
+  const { ctx, sleeps } = setup(fetch.impl);
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "раз");
+  assert.equal(fetch.calls.length, 2);
+  assert.equal(sleeps.length, 1);
+  assert.equal(String(fetch.calls[1].body), String(fetch.calls[0].body));
+});
+
+test("500 и 401 — ноль повторов", async () => {
+  for (const status of [500, 401]) {
+    const fetch = abortableFetch(() => new Response("err", { status }));
+    const { ctx, sleeps } = setup(fetch.impl);
+    await assert.rejects(
+      () => sendModelRequest(ctx),
+      (err: unknown) => err instanceof ModelHttpError && err.status === status,
+    );
+    assert.equal(fetch.calls.length, 1);
+    assert.equal(sleeps.length, 0);
+  }
+});
+
+test("обрыв после начала SSE — ноль повторов: запрос мог тарифицироваться", async () => {
+  let pulled = 0;
+  const source = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulled++ === 0) controller.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"нач"}}]}\n'));
+      else throw new TypeError("network error");
+    },
+  });
+  const fetch = abortableFetch(() => sseResponse(source));
+  const { ctx, sleeps } = setup(fetch.impl);
+  await assert.rejects(() => sendModelRequest(ctx), /соединение оборвалось/);
+  assert.equal(fetch.calls.length, 1);
+  assert.equal(sleeps.length, 0);
+});
+
+test("сетевой сбой fallback повторяется, затем успех", async () => {
+  const { ctx, apiCalls, sleeps } = setup(undefined);
+  let calls = 0;
+  ctx.callApi = async (init) => {
+    apiCalls.push(init);
+    calls += 1;
+    if (calls === 1) throw new Error("socket hang up");
+    return { status: 200, text: FALLBACK_JSON };
+  };
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "fallback");
+  assert.equal(apiCalls.length, 2);
+  assert.equal(sleeps.length, 1);
+});
+
+test("таймаут fallback (withDeadline) — ноль повторов", async () => {
+  const { ctx, apiCalls, sleeps } = setup(undefined);
+  ctx.callApi = async (init) => {
+    apiCalls.push(init);
+    throw new HttpTimeoutError("таймаут 5 с");
+  };
+  await assert.rejects(
+    () => sendModelRequest(ctx),
+    (err: unknown) => err instanceof HttpTimeoutError && err.message === "таймаут 5 с",
+  );
+  assert.equal(apiCalls.length, 1);
+  assert.equal(sleeps.length, 0);
+});
+
+test("стоп во время ожидания backoff — «остановлено», новых попыток нет", async () => {
+  let stopped = false;
+  let calls = 0;
+  const fetch = abortableFetch(() => {
+    calls += 1;
+    return new Response("wait", { status: 429, headers: { "retry-after": "30" } });
+  });
+  // Ожидание висит навечно: «стоп» должен оборвать его сам, по опросу признака.
+  const { ctx, sleeps } = setup(fetch.impl, { sleep: () => new Promise<void>(() => undefined) });
+  ctx.isStopped = () => stopped;
+  const pending = sendModelRequest(ctx);
+  await sleep(5);
+  assert.equal(sleeps.length, 1, "ожидание повтора уже началось");
+  stopped = true;
+  await assert.rejects(pending, (err: unknown) => err instanceof Error && err.message === "остановлено");
+  assert.equal(fetch.calls.length, 1);
+});
+
+test("ретраи не сдвигают шаг каскада, бюджет ретраев — на каждый шаг свой", async () => {
+  let n = 0;
+  const fetch = abortableFetch((init) => {
+    n += 1;
+    // Шаг 1: 503 (повтор того же шага), затем 400 (сдвиг каскада).
+    // Шаг 2: 503 (повтор снова доступен — бюджет принадлежит шагу), затем 200.
+    if ("stream_options" in stepBody(init)) {
+      return n === 1 ? new Response("wait", { status: 503 }) : new Response("nope", { status: 400 });
+    }
+    return n === 3 ? new Response("wait", { status: 503 }) : sseResponse(SSE_OK);
+  });
+  const { ctx, sleeps } = setup(fetch.impl);
+  const turn = await sendModelRequest(ctx);
+  assert.equal(turn.content, "раз");
+  assert.equal(fetch.calls.length, 4);
+  assert.equal(sleeps.length, 2);
+  // Попытки 1–2 принадлежат шагу 1 (одно тело), 3–4 — шагу 2 без stream_options.
+  assert.ok("stream_options" in stepBody(fetch.calls[0]));
+  assert.ok("stream_options" in stepBody(fetch.calls[1]));
+  assert.ok(!("stream_options" in stepBody(fetch.calls[2])));
+  assert.ok(!("stream_options" in stepBody(fetch.calls[3])));
+  assert.equal(String(fetch.calls[0].body), String(fetch.calls[1].body));
+  assert.equal(String(fetch.calls[2].body), String(fetch.calls[3].body));
 });
